@@ -1,6 +1,6 @@
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
-import { buildOsmGroundTexture, osmBoundsForSite } from '../osmGround'
+import { buildGroundTexture, osmBoundsForSite, type GroundLayer } from '../osmGround'
 import { scoreColor } from '../scoring'
 import type { Atmosphere } from '../solar'
 import type { CourtScore, SiteModel, SunState } from '../types'
@@ -21,25 +21,53 @@ function sunOnDome(bearing: number, altitude: number, focus: THREE.Vector3) {
   return focus.clone().add(sunDirection(bearing, altitude).multiplyScalar(SUN_DOME_RADIUS))
 }
 
-function makeLabel(text: string, fill: string, width = 256, height = 128) {
-  const canvas = document.createElement('canvas')
-  canvas.width = width
-  canvas.height = height
+function paintLabel(canvas: HTMLCanvasElement, text: string, fill: string, fontPx: number) {
   const ctx = canvas.getContext('2d')
-  if (ctx) {
-    ctx.clearRect(0, 0, width, height)
-    ctx.fillStyle = fill
-    ctx.font = '700 64px Outfit, sans-serif'
-    ctx.textAlign = 'center'
-    ctx.textBaseline = 'middle'
-    ctx.fillText(text, width / 2, height / 2)
-  }
+  if (!ctx) return
+  const scale = canvas.width / (canvas.dataset.logicalWidth ? Number(canvas.dataset.logicalWidth) : canvas.width)
+  const width = canvas.width / scale
+  const height = canvas.height / scale
+  ctx.setTransform(scale, 0, 0, scale, 0, 0)
+  ctx.clearRect(0, 0, width, height)
+  if (!text) return
+  ctx.font = `800 ${fontPx}px Outfit, "Segoe UI", sans-serif`
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.lineJoin = 'round'
+  ctx.miterLimit = 2
+  ctx.lineWidth = Math.max(8, fontPx * 0.18)
+  ctx.strokeStyle = 'rgba(22, 12, 8, 0.92)'
+  ctx.strokeText(text, width / 2, height / 2 + 1)
+  ctx.fillStyle = fill
+  ctx.fillText(text, width / 2, height / 2 + 1)
+}
+
+function makeLabel(text: string, fill: string, width = 256, height = 128, fontPx = 72) {
+  const scale = 4
+  const canvas = document.createElement('canvas')
+  canvas.dataset.logicalWidth = String(width)
+  canvas.width = width * scale
+  canvas.height = height * scale
+  paintLabel(canvas, text, fill, fontPx)
   const texture = new THREE.CanvasTexture(canvas)
   texture.colorSpace = THREE.SRGBColorSpace
+  texture.generateMipmaps = false
+  texture.minFilter = THREE.LinearFilter
+  texture.magFilter = THREE.LinearFilter
+  texture.anisotropy = 8
   const material = new THREE.SpriteMaterial({ map: texture, transparent: true, depthTest: false })
   const sprite = new THREE.Sprite(material)
   sprite.scale.set(8, 4, 1)
+  sprite.userData.label = { text, fill, fontPx, canvas }
   return sprite
+}
+
+function refreshLabel(sprite: THREE.Sprite) {
+  const label = sprite.userData.label as { text: string; fill: string; fontPx: number; canvas: HTMLCanvasElement } | undefined
+  if (!label) return
+  paintLabel(label.canvas, label.text, label.fill, label.fontPx)
+  const material = sprite.material as THREE.SpriteMaterial
+  if (material.map) material.map.needsUpdate = true
 }
 
 export class CourtScene {
@@ -58,9 +86,12 @@ export class CourtScene {
   private badges = new Map<number, THREE.Sprite>()
   private site: SiteModel | null = null
   private osmMesh: THREE.Mesh | null = null
-  private osmVisible = true
+  private groundLayer: GroundLayer = 'satellite'
   private osmOpacity = 0.92
   private osmLoadId = 0
+  private groundReady = false
+  private clayMaterials: THREE.MeshStandardMaterial[] = []
+  private labelSprites: THREE.Sprite[] = []
   private frame = 0
   private disposed = false
   private pointer = new THREE.Vector2()
@@ -127,6 +158,8 @@ export class CourtScene {
     this.clearGroup(this.siteGroup)
     this.courtPick = []
     this.badges.clear()
+    this.clayMaterials = []
+    this.labelSprites = []
     this.osmMesh = null
     this.buildGround(site)
     this.buildComplex(site)
@@ -136,7 +169,13 @@ export class CourtScene {
     this.buildCourts(site)
     this.buildCompass(site)
     this.osmMesh = null
-    void this.loadOsmOverlay(site)
+    this.groundReady = this.groundLayer === 'off'
+    this.applyCourtSurface()
+    void this.loadGroundOverlay(site)
+    void document.fonts?.ready.then(() => {
+      if (this.disposed || this.site !== site) return
+      for (const sprite of this.labelSprites) refreshLabel(sprite)
+    })
     const focus = this.siteFocus(site)
     this.controls.target.copy(focus)
     this.sunLight.target.position.copy(focus)
@@ -179,9 +218,25 @@ export class CourtScene {
     this.sunRay.visible = sun.altitude > -1
   }
 
-  setOsmVisible(visible: boolean) {
-    this.osmVisible = visible
-    if (this.osmMesh) this.osmMesh.visible = visible
+  isGroundReady() {
+    return this.groundLayer === 'off' || this.groundReady
+  }
+
+  setGroundLayer(layer: GroundLayer) {
+    const changed = layer !== this.groundLayer
+    this.groundLayer = layer
+    this.applyCourtSurface()
+    if (layer === 'off') {
+      this.osmLoadId += 1
+      this.groundReady = true
+      if (this.osmMesh) this.osmMesh.visible = false
+      return
+    }
+    if (this.osmMesh) this.osmMesh.visible = true
+    if (changed && this.site) {
+      this.groundReady = false
+      void this.loadGroundOverlay(this.site)
+    }
   }
 
   setOsmOpacity(opacity: number) {
@@ -199,22 +254,27 @@ export class CourtScene {
       const badge = this.badges.get(score.courtId)
       if (!badge) continue
       const canvas = document.createElement('canvas')
-      canvas.width = 256
-      canvas.height = 128
+      const scale = 4
+      canvas.width = 256 * scale
+      canvas.height = 128 * scale
       const ctx = canvas.getContext('2d')
       if (ctx) {
+        ctx.scale(scale, scale)
         ctx.fillStyle = scoreColor(score.bestScore)
         ctx.beginPath()
         ctx.roundRect(16, 24, 224, 80, 28)
         ctx.fill()
         ctx.fillStyle = '#fffaf3'
-        ctx.font = '700 42px Outfit, sans-serif'
+        ctx.font = '800 44px Outfit, "Segoe UI", sans-serif'
         ctx.textAlign = 'center'
         ctx.textBaseline = 'middle'
         ctx.fillText(`${score.bestScore}  ${score.bestEnd}`, 128, 66)
       }
       const texture = new THREE.CanvasTexture(canvas)
       texture.colorSpace = THREE.SRGBColorSpace
+      texture.generateMipmaps = false
+      texture.minFilter = THREE.LinearFilter
+      texture.magFilter = THREE.LinearFilter
       const material = badge.material as THREE.SpriteMaterial
       material.map?.dispose()
       material.map = texture
@@ -241,6 +301,26 @@ export class CourtScene {
     this.controls.target.copy(focus)
     this.camera.position.set(focus.x + 58, 54, focus.z + 108)
     this.controls.update()
+  }
+
+  lookTopDown() {
+    if (!this.site) return
+    const focus = this.siteFocus(this.site)
+    this.controls.target.copy(focus)
+    this.camera.position.set(focus.x, 210, focus.z + 0.01)
+    this.camera.lookAt(focus)
+    this.controls.update()
+    if (this.scene.fog instanceof THREE.Fog) {
+      this.scene.fog.near = 420
+      this.scene.fog.far = 980
+    }
+  }
+
+  setSceneryVisible(visible: boolean) {
+    for (const child of this.siteGroup.children) {
+      if (child.userData.osm || child.userData.court) continue
+      child.visible = visible
+    }
   }
 
   resize() {
@@ -425,9 +505,11 @@ export class CourtScene {
       group.position.copy(enToScene(court.east, court.north, 0))
       group.rotation.y = yaw
 
+      const clayMat = new THREE.MeshStandardMaterial({ color: '#c45134', roughness: 0.92 })
+      this.clayMaterials.push(clayMat)
       const clay = new THREE.Mesh(
         new THREE.PlaneGeometry(site.courtSize.width + 6.4, site.courtSize.length + 7.2),
-        new THREE.MeshStandardMaterial({ color: '#c45134', roughness: 0.92 }),
+        clayMat,
       )
       clay.rotation.x = -Math.PI / 2
       clay.position.y = 0.03
@@ -439,24 +521,30 @@ export class CourtScene {
       this.addCourtLines(group, site.courtSize.width, site.courtSize.length)
       this.addNet(group, site.courtSize.width)
 
-      const number = makeLabel(String(court.id), '#fff8ee')
-      number.position.set(0, 0.2, 0)
-      number.scale.set(3.2, 1.6, 1)
+      const number = makeLabel(String(court.id), '#fffdf8', 256, 160, 118)
+      number.position.set(0, 1.8, -site.courtSize.length / 2 + 3.6)
+      number.scale.set(4.2, 2.6, 1)
+      number.renderOrder = 4
       group.add(number)
+      this.labelSprites.push(number)
 
-      const endA = makeLabel('A', '#f4efe6', 128, 128)
-      endA.position.set(0, 0.15, -site.courtSize.length / 2 - 2.2)
-      endA.scale.set(2.2, 2.2, 1)
-      const endB = makeLabel('B', '#f4efe6', 128, 128)
-      endB.position.set(0, 0.15, site.courtSize.length / 2 + 2.2)
-      endB.scale.set(2.2, 2.2, 1)
+      const endA = makeLabel('A', '#fff8ee', 128, 128, 78)
+      endA.position.set(0, 0.9, -site.courtSize.length / 2 - 2.2)
+      endA.scale.set(2.4, 2.4, 1)
+      endA.renderOrder = 4
+      const endB = makeLabel('B', '#fff8ee', 128, 128, 78)
+      endB.position.set(0, 0.9, site.courtSize.length / 2 + 2.2)
+      endB.scale.set(2.4, 2.4, 1)
+      endB.renderOrder = 4
       group.add(endA, endB)
+      this.labelSprites.push(endA, endB)
 
       const badge = makeLabel('', '#1f8a4c')
       badge.position.set(0, 9.2, 0)
       group.add(badge)
       this.badges.set(court.id, badge)
 
+      group.userData.court = true
       this.siteGroup.add(group)
       this.addFloodlights(group, site.courtSize)
     }
@@ -546,10 +634,11 @@ export class CourtScene {
     const labels: [string, number][] = [['N', 0], ['E', 90], ['S', 180], ['W', 270]]
     for (const [text, bearing] of labels) {
       const dir = sunDirection(bearing, 0)
-      const sprite = makeLabel(text, '#fff8ee', 128, 128)
+      const sprite = makeLabel(text, '#fff8ee', 128, 128, 78)
       sprite.position.set(focus.x + dir.x * (radius + 6), 1.4, focus.z + dir.z * (radius + 6))
       sprite.scale.set(6, 6, 1)
       this.siteGroup.add(sprite)
+      this.labelSprites.push(sprite)
     }
   }
 
@@ -574,10 +663,30 @@ export class CourtScene {
     return group
   }
 
-  private async loadOsmOverlay(site: SiteModel) {
+  private applyCourtSurface() {
+    const seeThrough = this.groundLayer !== 'off'
+    for (const material of this.clayMaterials) {
+      material.transparent = seeThrough
+      material.opacity = seeThrough ? 0.34 : 1
+      material.depthWrite = !seeThrough
+      material.needsUpdate = true
+    }
+  }
+
+  private async loadGroundOverlay(site: SiteModel) {
+    if (this.groundLayer === 'off') {
+      this.groundReady = true
+      return
+    }
+    this.groundReady = false
     const loadId = ++this.osmLoadId
-    const textureData = await buildOsmGroundTexture(site.lat, site.lon, osmBoundsForSite(site.custom))
-    if (this.disposed || loadId !== this.osmLoadId || this.site !== site || !textureData) return
+    const layer = this.groundLayer
+    const textureData = await buildGroundTexture(site.lat, site.lon, osmBoundsForSite(site.custom), layer)
+    if (this.disposed || loadId !== this.osmLoadId || this.site !== site || this.groundLayer !== layer) return
+    if (!textureData) {
+      this.groundReady = true
+      return
+    }
 
     if (this.osmMesh) {
       this.siteGroup.remove(this.osmMesh)
@@ -604,10 +713,11 @@ export class CourtScene {
     mesh.rotation.x = -Math.PI / 2
     mesh.position.set((eastMin + eastMax) / 2, 0.006, -((northMin + northMax) / 2))
     mesh.receiveShadow = true
-    mesh.visible = this.osmVisible
+    mesh.visible = true
     mesh.userData.osm = true
     this.osmMesh = mesh
     this.siteGroup.add(mesh)
+    this.groundReady = true
   }
 
   private clearGroup(group: THREE.Group) {

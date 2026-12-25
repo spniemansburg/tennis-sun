@@ -37,6 +37,14 @@ button { cursor: pointer; }
 h1 { margin: 2px 0 0; font-family: Fraunces, Georgia, serif; font-size: 22px; font-weight: 650; }
 .sub { margin: 2px 0 0; color: #6d6156; font-size: 13px; }
 .top-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: flex-start; justify-content: flex-end; }
+.layer-switch {
+  display: inline-flex;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 999px;
+  background: rgba(243, 230, 214, 0.95);
+}
+.layer-switch .chip { padding: 6px 11px; }
 .chip, .transport button, .play, .search-row button {
   border: 0;
   border-radius: 999px;

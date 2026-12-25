@@ -1,5 +1,7 @@
 export type Handedness = 'right' | 'left'
 
+export type GroundLayer = 'satellite' | 'osm' | 'off'
+
 export interface RingPoint {
   east: number
   north: number

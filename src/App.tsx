@@ -4,7 +4,8 @@ import { compassLabel, dateFromDayOfYear, dayOfYear, daysInYear, formatDayLabel,
 import { scoreColor, scoreCourts, daylightSamples } from './scoring'
 import { atmosphereFor, solarArc, sunAt, sunTimes, sundialTrackGradient } from './solar'
 import { loadSurroundings, makeCustomCourts, plaswijckSite, searchPlaces } from './site'
-import type { CourtScore, Handedness, SiteModel } from './types'
+import { groundAttribution } from './osmGround'
+import type { CourtScore, GroundLayer, Handedness, SiteModel } from './types'
 import './index.css'
 
 function withCourtFences(site: SiteModel): SiteModel {
@@ -83,7 +84,7 @@ export default function App() {
   const [courtCount, setCourtCount] = useState(2)
   const [status, setStatus] = useState('')
   const [webglError, setWebglError] = useState('')
-  const [osmVisible, setOsmVisible] = useState(true)
+  const [groundLayer, setGroundLayer] = useState<GroundLayer>('satellite')
   const [osmOpacity, setOsmOpacity] = useState(0.92)
 
   const instant = useMemo(() => zonedLocalToDate(dateStr, minutes, site.timezone), [dateStr, minutes, site.timezone])
@@ -114,6 +115,9 @@ export default function App() {
     try {
       const scene = new CourtScene(canvas)
       sceneRef.current = scene
+      if (import.meta.env.DEV) {
+        ;(window as unknown as { __courtScene?: CourtScene }).__courtScene = scene
+      }
       scene.setPickHandler((courtId) => {
         setSelectedId(courtId)
         setSheetOpen(true)
@@ -154,9 +158,9 @@ export default function App() {
   useEffect(() => {
     const scene = sceneRef.current
     if (!scene) return
-    scene.setOsmVisible(osmVisible)
+    scene.setGroundLayer(groundLayer)
     scene.setOsmOpacity(osmOpacity)
-  }, [osmVisible, osmOpacity, site])
+  }, [groundLayer, osmOpacity, site])
 
   useEffect(() => {
     const scene = sceneRef.current
@@ -245,7 +249,22 @@ export default function App() {
           <button className={handed === 'right' ? 'chip active' : 'chip'} onClick={() => setHanded('right')}>Right-handed</button>
           <button className={handed === 'left' ? 'chip active' : 'chip'} onClick={() => setHanded('left')}>Left-handed</button>
           <button className="chip" onClick={() => setCustomOpen(true)}>Any location</button>
-          <button className={osmVisible ? 'chip active' : 'chip'} onClick={() => setOsmVisible((value) => !value)}>OSM map</button>
+          <div className="layer-switch" role="group" aria-label="Ground layer">
+            {([
+              ['satellite', 'Satellite'],
+              ['osm', 'OSM'],
+              ['off', 'Off'],
+            ] as const).map(([value, label]) => (
+              <button
+                key={value}
+                className={groundLayer === value ? 'chip active' : 'chip'}
+                aria-pressed={groundLayer === value}
+                onClick={() => setGroundLayer(value)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
           {site.custom && (
             <button className="chip" onClick={() => { setSite(withCourtFences(plaswijckSite)); setSelectedId(null); sceneRef.current?.resetCamera() }}>
               Plaswijck
@@ -318,7 +337,7 @@ export default function App() {
           })}
         </ol>
         {site.surroundingsNote && <p className="hint">{site.surroundingsNote}</p>}
-        <p className="attrib">Map, buildings, trees, and the club outline © OpenStreetMap contributors. Sun path from SunCalc.</p>
+        <p className="attrib">{groundAttribution(groundLayer, site.lat, site.lon)}</p>
       </aside>
 
       <footer className="dock">
@@ -373,8 +392,8 @@ export default function App() {
             max={1}
             step={0.01}
             value={osmOpacity}
-            disabled={!osmVisible}
-            aria-label="OpenStreetMap overlay opacity"
+            disabled={groundLayer === 'off'}
+            aria-label="Ground layer opacity"
             onChange={(event) => setOsmOpacity(Number(event.target.value))}
           />
         </label>
