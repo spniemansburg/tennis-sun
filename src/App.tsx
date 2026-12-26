@@ -75,6 +75,7 @@ function ServeDiagram({ score, handed }: { score: CourtScore; handed: Handedness
 export default function App() {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const sceneRef = useRef<CourtScene | null>(null)
+  const detailRef = useRef<HTMLElement>(null)
   const [site, setSite] = useState<SiteModel>(() => withCourtFences(plaswijckSite))
   const [dateStr, setDateStr] = useState(() => localDateString(new Date(), 'Europe/Amsterdam'))
   const [minutes, setMinutes] = useState(() => {
@@ -85,7 +86,7 @@ export default function App() {
   const [playing, setPlaying] = useState(false)
   const [handed, setHanded] = useState<Handedness>('right')
   const [selectedId, setSelectedId] = useState<number | null>(null)
-  const [sheetOpen, setSheetOpen] = useState(false)
+  const [sheetOpen, setSheetOpen] = useState(() => window.innerWidth >= 920)
   const [menuOpen, setMenuOpen] = useState(false)
   const [customOpen, setCustomOpen] = useState(false)
   const dateInputRef = useRef<HTMLInputElement>(null)
@@ -188,6 +189,32 @@ export default function App() {
     }, 80)
     return () => window.clearInterval(timer)
   }, [playing])
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      if (customOpen) {
+        setCustomOpen(false)
+        return
+      }
+      if (menuOpen) {
+        setMenuOpen(false)
+        return
+      }
+      if (selectedId !== null) {
+        setSelectedId(null)
+        return
+      }
+      if (sheetOpen) setSheetOpen(false)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [customOpen, menuOpen, selectedId, sheetOpen])
+
+  useEffect(() => {
+    if (selectedId === null) return
+    detailRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+  }, [selectedId, sheetOpen])
 
   const jumpTo = (date: Date | null) => {
     if (!date) return
@@ -322,10 +349,19 @@ export default function App() {
         </button>
       )}
 
+      {sheetOpen && (
+        <button className="sheet-backdrop" aria-label="Close courts" onClick={() => { setSheetOpen(false); setSelectedId(null) }} />
+      )}
+
       <aside className={sheetOpen ? 'panel open' : 'panel'}>
-        <button className="sheet-handle" onClick={() => setSheetOpen(false)} aria-expanded={sheetOpen}>
-          Hide courts
-        </button>
+        <div className="panel-head">
+          <button className="sheet-handle" onClick={() => { setSheetOpen(false); setSelectedId(null) }} aria-expanded={sheetOpen}>
+            Hide courts
+          </button>
+          <button className="panel-close" onClick={() => { setSelectedId(null); setSheetOpen(false) }} aria-label="Close courts">
+            Close
+          </button>
+        </div>
         {best && bestCourt && (
           <button className="best-card" onClick={() => chooseCourt(best.courtId)}>
             <span className="rank">Best now</span>
@@ -335,8 +371,11 @@ export default function App() {
           </button>
         )}
         {selected && selectedCourt && (
-          <section className="detail">
-            <h2>{selectedCourt.name}</h2>
+          <section className="detail" ref={detailRef}>
+            <div className="detail-head">
+              <h2>{selectedCourt.name}</h2>
+              <button className="chip" onClick={() => setSelectedId(null)}>Close details</button>
+            </div>
             <p>{selectedCourt.axisNote}. End A serves toward {Math.round(selectedCourt.endA.serveBearing)}°, End B toward {Math.round(selectedCourt.endB.serveBearing)}°.</p>
             <ServeDiagram score={selected} handed={handed} />
             <div className="ends">
