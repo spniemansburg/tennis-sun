@@ -748,11 +748,11 @@ export class CourtScene {
     const aspect = this.camera.aspect || 1
     const portrait = aspect < 0.8
     const shortLandscape = aspect > 1.7 && (this.canvas.clientHeight || 0) < 520
-    const distance = portrait ? 236 : shortLandscape ? 168 : 156
-    const height = portrait ? 88 : shortLandscape ? 64 : 70
-    this.camera.fov = portrait ? 70 : shortLandscape ? 56 : 52
+    const distance = portrait ? 292 : shortLandscape ? 176 : 168
+    const height = portrait ? 74 : shortLandscape ? 56 : 62
+    this.camera.fov = portrait ? 82 : shortLandscape ? 58 : 54
     this.camera.position.set(focus.x + 12, height, focus.z - distance)
-    this.controls.target.set(focus.x - 2, portrait ? 18 : 30, focus.z + 4)
+    this.controls.target.set(focus.x - 2, portrait ? 22 : 40, focus.z + 4)
     this.camera.updateProjectionMatrix()
     this.controls.update()
     this.framedAspect = this.camera.aspect

@@ -19,7 +19,7 @@ No API keys are required. Place search uses OpenStreetMap Nominatim, custom loca
 ## Data
 
 - Club outline, buildings, trees, and woods come from the OpenStreetMap extract around Plaswijcklaan 56.
-- The 11 Smashcourt courts follow the PDOK aerial layout: courts 7–8 sit on the far northwest pair, courts 1–4 on the main northwest bank, court 5 is the centre court north of the clubhouse, and courts 11, 10, 9, and 6 sit on the southeast bank. The northwest banks run southwest–northeast; the centre court and southeast bank run northwest–southeast. Court centers, bearings, and the 23.77 m by 10.97 m lines were fitted to the painted court lines on the 8 cm orthophoto.
+- The 11 Smashcourt courts follow the PDOK aerial layout: the west clay bank has 3 vertical southwest–northeast courts (7, 8, and 1) and 3 horizontal northwest–southeast courts (2, 3, and 4); court 5 is the centre court north of the clubhouse, and courts 11, 10, 9, and 6 sit on the southeast bank. Court centers, bearings, and the 23.77 m by 10.97 m lines were fitted to the painted court lines on the 8 cm orthophoto.
 - The satellite layer uses PDOK Luchtfoto Actueel HR in the Netherlands and Esri World Imagery elsewhere. The OSM layer uses OpenStreetMap raster tiles. Both are resampled onto the local east/north plane around the club origin.
 
 Map data © OpenStreetMap contributors. Aerial imagery © Kadaster / PDOK, and © Esri, Maxar, Earthstar Geographics, and the GIS User Community.

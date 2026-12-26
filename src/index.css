@@ -160,6 +160,7 @@ h1 { margin: 0; font-family: Fraunces, Georgia, serif; font-size: 18px; font-wei
 .detail-head .chip { min-height: 44px; }
 .detail p, .hint, .attrib { color: #5e534a; font-size: 13px; line-height: 1.45; }
 .serve-diagram { width: 100%; max-width: 280px; display: block; margin: 8px auto; }
+.detail-body { display: grid; gap: 8px; }
 .ends { display: grid; gap: 8px; }
 .end { background: #fff; border-radius: 12px; padding: 8px 10px; }
 .end.best { outline: 2px solid #1f8a4c; }
@@ -200,7 +201,7 @@ h1 { margin: 0; font-family: Fraunces, Georgia, serif; font-size: 18px; font-wei
 .scrub, .osm-opacity { display: flex; gap: 10px; align-items: center; }
 .scrub span, .osm-opacity span { min-width: 48px; font-variant-numeric: tabular-nums; font-size: 13px; }
 .scrub input, .osm-opacity input { flex: 1; }
-.date-scrub input[type="range"] { accent-color: #3d6f8f; }
+.date-scrub input[type="range"] { accent-color: #3d6f8f; min-height: 44px; height: 44px; }
 .osm-opacity input[type="range"] { accent-color: #3f6b38; }
 .time-scrub input[type="range"] {
   -webkit-appearance: none;
@@ -274,9 +275,12 @@ h1 { margin: 0; font-family: Fraunces, Georgia, serif; font-size: 18px; font-wei
 .modal-card h2 { margin: 0 0 6px; font-family: Fraunces, Georgia, serif; }
 .search-row { display: flex; gap: 8px; }
 .search-row input, .modal-card input[type="range"] { width: 100%; }
+.search-row input, .search-row button { min-height: 44px; }
 .search-row input { border: 1px solid #e2d3c4; border-radius: 12px; padding: 8px 10px; }
+.modal-card input[type="range"] { min-height: 44px; height: 44px; }
 .results { list-style: none; padding: 0; margin: 8px 0; display: grid; gap: 6px; }
-.results button { width: 100%; text-align: left; border: 0; background: #fff; border-radius: 10px; padding: 8px; }
+.results button { width: 100%; text-align: left; border: 0; background: #fff; border-radius: 10px; padding: 8px; min-height: 44px; }
+.modal-card .chip { min-height: 44px; }
 .modal-card label { display: grid; gap: 4px; margin: 8px 0; font-size: 13px; }
 .fatal { position: absolute; inset: 20% 16px auto; z-index: 9; background: white; padding: 16px; border-radius: 16px; }
 
@@ -318,6 +322,18 @@ h1 { margin: 0; font-family: Fraunces, Georgia, serif; font-size: 18px; font-wei
     max-height: none;
     height: auto;
   }
+  .detail > p { display: none; }
+  .detail-body {
+    grid-template-columns: minmax(120px, 150px) minmax(0, 1fr);
+    align-items: start;
+  }
+  .detail-body .serve-diagram {
+    max-width: 150px;
+    margin: 0;
+  }
+  .detail .ends { gap: 6px; }
+  .detail .end { padding: 6px 8px; }
+  .detail .end p { margin: 2px 0; }
 }
 
 @media (min-width: 920px) {

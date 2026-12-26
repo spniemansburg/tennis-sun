@@ -231,8 +231,14 @@ export default function App() {
     setStatus('Searching…')
     try {
       const found = await searchPlaces(query)
-      setResults(found)
-      setStatus(found.length ? '' : 'No places found')
+      const seen = new Set<string>()
+      const unique = found.filter((item) => {
+        if (seen.has(item.display_name)) return false
+        seen.add(item.display_name)
+        return true
+      })
+      setResults(unique)
+      setStatus(unique.length ? '' : 'No places found')
     } catch {
       setStatus('Place search is unavailable right now')
     }
@@ -377,18 +383,22 @@ export default function App() {
               <button className="chip" onClick={() => setSelectedId(null)}>Close details</button>
             </div>
             <p>{selectedCourt.axisNote}. End A serves toward {Math.round(selectedCourt.endA.serveBearing)}°, End B toward {Math.round(selectedCourt.endB.serveBearing)}°.</p>
-            <ServeDiagram score={selected} handed={handed} />
-            <div className="ends">
-              {([selected.endA, selected.endB] as const).map((end) => (
-                <article key={end.end} className={selected.bestEnd === end.end ? 'end best' : 'end'}>
-                  <header>
-                    <strong>End {end.end}</strong>
-                    <b style={{ color: scoreColor(end.score) }}>{end.score}</b>
-                  </header>
-                  <p>{end.summary}</p>
-                  <small>Glare {end.glare} · shade {Math.round(end.shade * 100)}%</small>
-                </article>
-              ))}
+            <div className="detail-body">
+              <ServeDiagram score={selected} handed={handed} />
+              <div className="detail-stats">
+                <div className="ends">
+                  {([selected.endA, selected.endB] as const).map((end) => (
+                    <article key={end.end} className={selected.bestEnd === end.end ? 'end best' : 'end'}>
+                      <header>
+                        <strong>End {end.end}</strong>
+                        <b style={{ color: scoreColor(end.score) }}>{end.score}</b>
+                      </header>
+                      <p>{end.summary}</p>
+                      <small>Glare {end.glare} · shade {Math.round(end.shade * 100)}%</small>
+                    </article>
+                  ))}
+                </div>
+              </div>
             </div>
             <dl className="solar-stats">
               <div><dt>Sunrise</dt><dd>{times.sunrise ? formatInZone(times.sunrise, site.timezone, { hour: '2-digit', minute: '2-digit' }) : '—'}</dd></div>
