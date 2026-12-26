@@ -8,6 +8,15 @@ import { groundAttribution } from './osmGround'
 import type { CourtScore, GroundLayer, Handedness, SiteModel } from './types'
 import './index.css'
 
+function shiftDate(dateStr: string, delta: number) {
+  const [year, month, day] = dateStr.split('-').map(Number)
+  const next = new Date(Date.UTC(year, month - 1, day + delta))
+  const nextYear = next.getUTCFullYear()
+  const nextMonth = String(next.getUTCMonth() + 1).padStart(2, '0')
+  const nextDay = String(next.getUTCDate()).padStart(2, '0')
+  return `${nextYear}-${nextMonth}-${nextDay}`
+}
+
 function withCourtFences(site: SiteModel): SiteModel {
   const fences = site.fences.map((fence) => [...fence])
   const banks = new Map<string, typeof site.courts>()
@@ -77,7 +86,9 @@ export default function App() {
   const [handed, setHanded] = useState<Handedness>('right')
   const [selectedId, setSelectedId] = useState<number | null>(null)
   const [sheetOpen, setSheetOpen] = useState(false)
+  const [menuOpen, setMenuOpen] = useState(false)
   const [customOpen, setCustomOpen] = useState(false)
+  const dateInputRef = useRef<HTMLInputElement>(null)
   const [query, setQuery] = useState('')
   const [results, setResults] = useState<{ display_name: string; lat: string; lon: string }[]>([])
   const [bearing, setBearing] = useState(38.6)
@@ -234,16 +245,38 @@ export default function App() {
     sceneRef.current?.resetCamera()
   }
 
+  const openDatePicker = () => {
+    const input = dateInputRef.current
+    if (!input) return
+    try {
+      if (typeof input.showPicker === 'function') input.showPicker()
+      else input.click()
+    } catch {
+      input.click()
+    }
+  }
+
+  const goToday = () => {
+    setDateStr(localDateString(new Date(), site.timezone))
+    setMinutes(localMinutes(new Date(), site.timezone))
+  }
+
   return (
     <div className="app">
       <canvas ref={canvasRef} className="scene" />
       {webglError && <div className="fatal">This prototype needs WebGL. {webglError}</div>}
 
       <header className="topbar">
-        <div>
+        <div className="brand">
           <p className="eyebrow">Serve sun</p>
           <h1>{site.name}</h1>
           <p className="sub">{site.address}</p>
+        </div>
+        <div className="sun-readout">
+          <strong>{atmosphere.label}</strong>
+          <span>{formatInZone(instant, site.timezone, { weekday: 'short', hour: '2-digit', minute: '2-digit' })}</span>
+          <span>Az {Math.round(sun.bearing)}° {compassLabel(sun.bearing)}</span>
+          <span>El {sun.altitude.toFixed(1)}°</span>
         </div>
         <div className="top-actions">
           <button className={handed === 'right' ? 'chip active' : 'chip'} onClick={() => setHanded('right')}>Right-handed</button>
@@ -271,17 +304,27 @@ export default function App() {
             </button>
           )}
         </div>
-        <div className="sun-readout">
-          <strong>{atmosphere.label}</strong>
-          <span>{formatInZone(instant, site.timezone, { weekday: 'short', hour: '2-digit', minute: '2-digit' })}</span>
-          <span>Az {Math.round(sun.bearing)}° {compassLabel(sun.bearing)}</span>
-          <span>El {sun.altitude.toFixed(1)}°</span>
-        </div>
+        <button
+          className="icon-btn menu-btn"
+          aria-label="More controls"
+          aria-expanded={menuOpen}
+          onClick={() => setMenuOpen((open) => !open)}
+        >
+          More
+        </button>
       </header>
 
+      {best && bestCourt && !sheetOpen && (
+        <button className="courts-pill" onClick={() => setSheetOpen(true)}>
+          <span>Best courts</span>
+          <strong>{bestCourt.name}</strong>
+          <b style={{ background: scoreColor(best.bestScore) }}>{best.bestScore}</b>
+        </button>
+      )}
+
       <aside className={sheetOpen ? 'panel open' : 'panel'}>
-        <button className="sheet-handle" onClick={() => setSheetOpen((open) => !open)} aria-expanded={sheetOpen}>
-          {sheetOpen ? 'Hide courts' : 'Best courts'}
+        <button className="sheet-handle" onClick={() => setSheetOpen(false)} aria-expanded={sheetOpen}>
+          Hide courts
         </button>
         {best && bestCourt && (
           <button className="best-card" onClick={() => chooseCourt(best.courtId)}>
@@ -341,32 +384,20 @@ export default function App() {
       </aside>
 
       <footer className="dock">
-        <div className="transport">
-          <button className="play" onClick={() => setPlaying((value) => !value)}>{playing ? 'Pause' : 'Play'}</button>
-          <button onClick={() => jumpTo(times.sunrise)}>Sunrise</button>
-          <button onClick={() => jumpTo(times.solarNoon)}>Noon</button>
-          <button onClick={() => jumpTo(times.sunset)}>Sunset</button>
-          <button onClick={() => { setDateStr(localDateString(new Date(), site.timezone)); setMinutes(localMinutes(new Date(), site.timezone)) }}>Now</button>
-          <input type="date" value={dateStr} onChange={(event) => setDateStr(event.target.value)} />
-        </div>
-        <div className="season-row">
-          <button className="chip" onClick={() => setDateStr(localDateString(new Date(), site.timezone))}>Today</button>
-          <button className={dateStr.endsWith('-03-20') ? 'chip active' : 'chip'} onClick={() => setDateStr(`${year}-03-20`)}>Mar 20 equinox</button>
-          <button className={dateStr.endsWith('-06-21') ? 'chip active' : 'chip'} onClick={() => setDateStr(`${year}-06-21`)}>Jun 21 solstice</button>
-          <button className={dateStr.endsWith('-09-22') ? 'chip active' : 'chip'} onClick={() => setDateStr(`${year}-09-22`)}>Sep 22 equinox</button>
-          <button className={dateStr.endsWith('-12-21') ? 'chip active' : 'chip'} onClick={() => setDateStr(`${year}-12-21`)}>Dec 21 solstice</button>
-        </div>
-        <label className="scrub date-scrub">
-          <span>{formatDayLabel(dateStr)}</span>
+        <div className="date-step">
+          <button type="button" aria-label="Previous day" onClick={() => setDateStr((current) => shiftDate(current, -1))}>‹</button>
+          <button type="button" className="date-label" onClick={openDatePicker}>{formatDayLabel(dateStr)}</button>
           <input
-            type="range"
-            min={1}
-            max={yearDays}
-            value={dayIndex}
-            aria-label="Day of year"
-            onChange={(event) => setDateStr(dateFromDayOfYear(year, Number(event.target.value)))}
+            ref={dateInputRef}
+            className="date-input"
+            type="date"
+            value={dateStr}
+            aria-label="Choose date"
+            onChange={(event) => setDateStr(event.target.value)}
           />
-        </label>
+          <button type="button" aria-label="Next day" onClick={() => setDateStr((current) => shiftDate(current, 1))}>›</button>
+          <button type="button" className="today-btn" onClick={goToday}>Today</button>
+        </div>
         <div className="quality" aria-hidden="true">
           {samples.map((sample) => (
             <span key={sample.minute} style={{ background: scoreColor(sample.score) }} title={`${minutesLabel(sample.minute)} · ${sample.score}`} />
@@ -384,20 +415,95 @@ export default function App() {
             onChange={(event) => setMinutes(Number(event.target.value))}
           />
         </label>
-        <label className="osm-opacity">
-          <span>Map {Math.round(osmOpacity * 100)}%</span>
-          <input
-            type="range"
-            min={0.15}
-            max={1}
-            step={0.01}
-            value={osmOpacity}
-            disabled={groundLayer === 'off'}
-            aria-label="Ground layer opacity"
-            onChange={(event) => setOsmOpacity(Number(event.target.value))}
-          />
-        </label>
       </footer>
+
+      {menuOpen && (
+        <div className="menu-layer" onClick={() => setMenuOpen(false)}>
+          <div className="menu-sheet" role="dialog" aria-label="More controls" onClick={(event) => event.stopPropagation()}>
+            <div className="menu-head">
+              <strong>Controls</strong>
+              <button className="chip" onClick={() => setMenuOpen(false)}>Close</button>
+            </div>
+            <div className="menu-block">
+              <p>Hand</p>
+              <div className="menu-row">
+                <button className={handed === 'right' ? 'chip active' : 'chip'} onClick={() => setHanded('right')}>Right-handed</button>
+                <button className={handed === 'left' ? 'chip active' : 'chip'} onClick={() => setHanded('left')}>Left-handed</button>
+              </div>
+            </div>
+            <div className="menu-block">
+              <p>Ground</p>
+              <div className="layer-switch" role="group" aria-label="Ground layer">
+                {([
+                  ['satellite', 'Satellite'],
+                  ['osm', 'OSM'],
+                  ['off', 'Off'],
+                ] as const).map(([value, label]) => (
+                  <button
+                    key={value}
+                    className={groundLayer === value ? 'chip active' : 'chip'}
+                    aria-pressed={groundLayer === value}
+                    onClick={() => setGroundLayer(value)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <label className="osm-opacity">
+                <span>Map {Math.round(osmOpacity * 100)}%</span>
+                <input
+                  type="range"
+                  min={0.15}
+                  max={1}
+                  step={0.01}
+                  value={osmOpacity}
+                  disabled={groundLayer === 'off'}
+                  aria-label="Ground layer opacity"
+                  onChange={(event) => setOsmOpacity(Number(event.target.value))}
+                />
+              </label>
+            </div>
+            <div className="menu-block">
+              <p>Time</p>
+              <div className="menu-row">
+                <button className="play" onClick={() => setPlaying((value) => !value)}>{playing ? 'Pause' : 'Play'}</button>
+                <button className="chip" onClick={() => jumpTo(times.sunrise)}>Sunrise</button>
+                <button className="chip" onClick={() => jumpTo(times.solarNoon)}>Noon</button>
+                <button className="chip" onClick={() => jumpTo(times.sunset)}>Sunset</button>
+                <button className="chip" onClick={goToday}>Now</button>
+              </div>
+            </div>
+            <div className="menu-block">
+              <p>Season</p>
+              <div className="menu-row">
+                <button className={dateStr.endsWith('-03-20') ? 'chip active' : 'chip'} onClick={() => setDateStr(`${year}-03-20`)}>Mar 20</button>
+                <button className={dateStr.endsWith('-06-21') ? 'chip active' : 'chip'} onClick={() => setDateStr(`${year}-06-21`)}>Jun 21</button>
+                <button className={dateStr.endsWith('-09-22') ? 'chip active' : 'chip'} onClick={() => setDateStr(`${year}-09-22`)}>Sep 22</button>
+                <button className={dateStr.endsWith('-12-21') ? 'chip active' : 'chip'} onClick={() => setDateStr(`${year}-12-21`)}>Dec 21</button>
+              </div>
+              <label className="scrub date-scrub">
+                <span>{formatDayLabel(dateStr)}</span>
+                <input
+                  type="range"
+                  min={1}
+                  max={yearDays}
+                  value={dayIndex}
+                  aria-label="Day of year"
+                  onChange={(event) => setDateStr(dateFromDayOfYear(year, Number(event.target.value)))}
+                />
+              </label>
+            </div>
+            <div className="menu-row">
+              <button className="chip" onClick={() => { setMenuOpen(false); setCustomOpen(true) }}>Any location</button>
+              {site.custom && (
+                <button className="chip" onClick={() => { setSite(withCourtFences(plaswijckSite)); setSelectedId(null); setMenuOpen(false); sceneRef.current?.resetCamera() }}>
+                  Plaswijck
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {customOpen && (
         <div className="modal" role="dialog" aria-label="Try any location">

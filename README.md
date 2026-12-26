@@ -2,7 +2,7 @@
 
 **Court Sun** is a 3D tennis court sun-path, shadow, and serve-glare tracker. LTC Plaswijck '62 at Plaswijcklaan 56, Rotterdam is preloaded.
 
-The scene follows the sun through the day: a live sun arc, June and December reference arcs, a compass ring, and shadows from surrounding buildings, trees, and court fences. A ground-layer switcher shows Satellite, OSM, or Off, and starts on Satellite. Inside the Netherlands the satellite layer uses PDOK Luchtfoto Actueel HR; elsewhere it uses Esri World Imagery. A date slider runs through the year, and the time slider track turns dark at night, warm at sunrise and sunset, and bright while the sun is up. Each court and both serving ends get a Serve Comfort Score. Right-handers are scored for the sun on the left; left-handers flip that preference. A serve that looks into the sun loses the most points.
+The scene follows the sun through the day: a live sun arc, June and December reference arcs, a compass ring, and shadows from surrounding buildings, trees, and court fences. A ground-layer switcher shows Satellite, OSM, or Off, and starts on Satellite. Inside the Netherlands the satellite layer uses PDOK Luchtfoto Actueel HR; elsewhere it uses Esri World Imagery. On a phone, the court map stays in view: a compact bottom dock steps the date and scrubs the sun-path time slider, More holds handedness, ground layer, season presets, and playback, and Best courts opens as a bottom sheet. The time slider track turns dark at night, warm at sunrise and sunset, and bright while the sun is up. Each court and both serving ends get a Serve Comfort Score. Right-handers are scored for the sun on the left; left-handers flip that preference. A serve that looks into the sun loses the most points.
 
 ## Local setup
 
