@@ -5,7 +5,7 @@ import { scoreColor } from '../scoring'
 import type { Atmosphere } from '../solar'
 import type { CourtScore, SiteModel, SunState } from '../types'
 
-const SUN_DOME_RADIUS = 148
+const SUN_DOME_RADIUS = 112
 
 function enToScene(east: number, north: number, y = 0) {
   return new THREE.Vector3(east, y, -north)
@@ -55,9 +55,15 @@ function makeLabel(text: string, fill: string, width = 256, height = 128, fontPx
   texture.minFilter = THREE.LinearFilter
   texture.magFilter = THREE.LinearFilter
   texture.anisotropy = 8
-  const material = new THREE.SpriteMaterial({ map: texture, transparent: true, depthTest: false })
+  const material = new THREE.SpriteMaterial({
+    map: texture,
+    transparent: true,
+    depthTest: false,
+    depthWrite: false,
+  })
   const sprite = new THREE.Sprite(material)
   sprite.scale.set(8, 4, 1)
+  sprite.renderOrder = 6
   sprite.userData.label = { text, fill, fontPx, canvas }
   return sprite
 }
@@ -84,12 +90,16 @@ export class CourtScene {
   private sunRay: THREE.Line
   private courtPick: THREE.Object3D[] = []
   private badges = new Map<number, THREE.Sprite>()
+  private floodlightsOn: boolean | null = null
+  private seasonArcKey = ''
   private site: SiteModel | null = null
   private osmMesh: THREE.Mesh | null = null
+  private groundMeshes = new Map<Exclude<GroundLayer, 'off'>, THREE.Mesh>()
   private groundLayer: GroundLayer = 'satellite'
   private osmOpacity = 0.92
   private osmLoadId = 0
   private groundReady = false
+  private framedAspect = 0
   private clayMaterials: THREE.MeshStandardMaterial[] = []
   private labelSprites: THREE.Sprite[] = []
   private frame = 0
@@ -110,14 +120,14 @@ export class CourtScene {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping
     this.renderer.toneMappingExposure = 1.05
 
-    this.camera = new THREE.PerspectiveCamera(50, 1, 0.5, 1400)
-    this.camera.position.set(62, 58, 118)
+    this.camera = new THREE.PerspectiveCamera(52, 1, 0.5, 1600)
+    this.camera.position.set(24, 78, -168)
     this.controls = new OrbitControls(this.camera, canvas)
     this.controls.enableDamping = true
     this.controls.maxPolarAngle = Math.PI * 0.49
     this.controls.minDistance = 18
-    this.controls.maxDistance = 320
-    this.controls.target.set(8, 0, -18)
+    this.controls.maxDistance = 420
+    this.controls.target.set(8, 8, -18)
 
     this.hemi = new THREE.HemisphereLight('#d7ecff', '#6d7a52', 0.7)
     this.fill = new THREE.AmbientLight('#fff4e4', 0.22)
@@ -135,7 +145,7 @@ export class CourtScene {
     this.sunLight.target.position.set(8, 0, -16)
 
     this.scene.add(this.hemi, this.fill, this.sunLight, this.sunLight.target, this.siteGroup, this.skyGroup)
-    this.scene.fog = new THREE.Fog('#d5e6f0', 180, 520)
+    this.scene.fog = new THREE.Fog('#d5e6f0', 240, 680)
 
     const orbMat = new THREE.MeshBasicMaterial({ color: '#ffe7a3' })
     this.sunOrb = new THREE.Mesh(new THREE.SphereGeometry(4.2, 24, 16), orbMat)
@@ -155,12 +165,15 @@ export class CourtScene {
 
   setSite(site: SiteModel) {
     this.site = site
+    this.groundMeshes.clear()
+    this.osmMesh = null
     this.clearGroup(this.siteGroup)
     this.courtPick = []
     this.badges.clear()
+    this.floodlightsOn = null
+    this.seasonArcKey = ''
     this.clayMaterials = []
     this.labelSprites = []
-    this.osmMesh = null
     this.buildGround(site)
     this.buildComplex(site)
     this.buildBuildings(site)
@@ -168,7 +181,6 @@ export class CourtScene {
     this.buildFences(site)
     this.buildCourts(site)
     this.buildCompass(site)
-    this.osmMesh = null
     this.groundReady = this.groundLayer === 'off'
     this.applyCourtSurface()
     void this.loadGroundOverlay(site)
@@ -176,22 +188,28 @@ export class CourtScene {
       if (this.disposed || this.site !== site) return
       for (const sprite of this.labelSprites) refreshLabel(sprite)
     })
-    const focus = this.siteFocus(site)
-    this.controls.target.copy(focus)
-    this.sunLight.target.position.copy(focus)
-    this.camera.position.set(focus.x + 58, 54, focus.z + 108)
-    this.controls.update()
+    this.sunLight.target.position.copy(this.siteFocus(site))
+    this.frameDefaultCamera()
   }
 
-  setSkyArcs(today: { bearing: number; altitude: number }[], june: { bearing: number; altitude: number }[], december: { bearing: number; altitude: number }[]) {
+  setSkyArcs(
+    today: { bearing: number; altitude: number }[],
+    june: { bearing: number; altitude: number }[],
+    december: { bearing: number; altitude: number }[],
+    seasonKey = '',
+  ) {
+    const rebuildSeason = seasonKey !== this.seasonArcKey
     for (const child of [...this.skyGroup.children]) {
-      if (child.userData.arc) {
-        this.skyGroup.remove(child)
-        this.disposeObject(child)
-      }
+      if (!child.userData.arc) continue
+      if (!rebuildSeason && (child.userData.arc === 'June' || child.userData.arc === 'December')) continue
+      this.skyGroup.remove(child)
+      this.disposeObject(child)
     }
-    this.skyGroup.add(this.makeArc(june, '#f0c36a', 0.55, 'June'))
-    this.skyGroup.add(this.makeArc(december, '#8eb7e8', 0.55, 'December'))
+    if (rebuildSeason) {
+      this.skyGroup.add(this.makeArc(june, '#f0c36a', 0.55, 'June'))
+      this.skyGroup.add(this.makeArc(december, '#8eb7e8', 0.55, 'December'))
+      this.seasonArcKey = seasonKey
+    }
     this.skyGroup.add(this.makeArc(today, '#fff4cc', 0.95, 'Today'))
   }
 
@@ -212,9 +230,11 @@ export class CourtScene {
     const orbPos = sunOnDome(sun.bearing, sun.altitude, focus)
     this.sunOrb.position.copy(orbPos)
     this.sunOrb.visible = sun.altitude > -4
-    const rayPoints = [orbPos, focus.clone().setY(1.2)]
-    this.sunRay.geometry.dispose()
-    this.sunRay.geometry = new THREE.BufferGeometry().setFromPoints(rayPoints)
+    const rayPositions = this.sunRay.geometry.getAttribute('position')
+    rayPositions.setXYZ(0, orbPos.x, orbPos.y, orbPos.z)
+    rayPositions.setXYZ(1, focus.x, 1.2, focus.z)
+    rayPositions.needsUpdate = true
+    this.sunRay.geometry.computeBoundingSphere()
     this.sunRay.visible = sun.altitude > -1
   }
 
@@ -223,20 +243,26 @@ export class CourtScene {
   }
 
   setGroundLayer(layer: GroundLayer) {
-    const changed = layer !== this.groundLayer
     this.groundLayer = layer
     this.applyCourtSurface()
+    for (const mesh of this.groundMeshes.values()) mesh.visible = false
     if (layer === 'off') {
       this.osmLoadId += 1
       this.groundReady = true
-      if (this.osmMesh) this.osmMesh.visible = false
+      this.osmMesh = null
       return
     }
-    if (this.osmMesh) this.osmMesh.visible = true
-    if (changed && this.site) {
-      this.groundReady = false
-      void this.loadGroundOverlay(this.site)
+    const cached = this.groundMeshes.get(layer)
+    if (cached) {
+      cached.visible = true
+      this.osmMesh = cached
+      this.groundReady = true
+      this.setOsmOpacity(this.osmOpacity)
+      return
     }
+    this.osmMesh = null
+    this.groundReady = false
+    if (this.site) void this.loadGroundOverlay(this.site)
   }
 
   setOsmOpacity(opacity: number) {
@@ -253,33 +279,48 @@ export class CourtScene {
     for (const score of scores) {
       const badge = this.badges.get(score.courtId)
       if (!badge) continue
-      const canvas = document.createElement('canvas')
-      const scale = 4
-      canvas.width = 256 * scale
-      canvas.height = 128 * scale
-      const ctx = canvas.getContext('2d')
-      if (ctx) {
-        ctx.scale(scale, scale)
-        ctx.fillStyle = scoreColor(score.bestScore)
-        ctx.beginPath()
-        ctx.roundRect(16, 24, 224, 80, 28)
-        ctx.fill()
-        ctx.fillStyle = '#fffaf3'
-        ctx.font = '800 44px Outfit, "Segoe UI", sans-serif'
-        ctx.textAlign = 'center'
-        ctx.textBaseline = 'middle'
-        ctx.fillText(`${score.bestScore}  ${score.bestEnd}`, 128, 66)
-      }
-      const texture = new THREE.CanvasTexture(canvas)
-      texture.colorSpace = THREE.SRGBColorSpace
-      texture.generateMipmaps = false
-      texture.minFilter = THREE.LinearFilter
-      texture.magFilter = THREE.LinearFilter
       const material = badge.material as THREE.SpriteMaterial
-      material.map?.dispose()
-      material.map = texture
-      material.needsUpdate = true
-      badge.scale.set(selectedId === score.courtId ? 11 : 9, selectedId === score.courtId ? 5.5 : 4.5, 1)
+      const scoreKey = `${score.bestScore}|${score.bestEnd}`
+      if (badge.userData.scoreKey !== scoreKey) {
+        const canvas = (badge.userData.scoreCanvas as HTMLCanvasElement | undefined) ?? document.createElement('canvas')
+        const scale = 4
+        if (!badge.userData.scoreCanvas) {
+          canvas.width = 256 * scale
+          canvas.height = 128 * scale
+          badge.userData.scoreCanvas = canvas
+        }
+        const ctx = canvas.getContext('2d')
+        if (ctx) {
+          ctx.setTransform(scale, 0, 0, scale, 0, 0)
+          ctx.clearRect(0, 0, 256, 128)
+          ctx.fillStyle = scoreColor(score.bestScore)
+          ctx.beginPath()
+          ctx.roundRect(16, 24, 224, 80, 28)
+          ctx.fill()
+          ctx.fillStyle = '#fffaf3'
+          ctx.font = '800 44px Outfit, "Segoe UI", sans-serif'
+          ctx.textAlign = 'center'
+          ctx.textBaseline = 'middle'
+          ctx.fillText(`${score.bestScore}  ${score.bestEnd}`, 128, 66)
+        }
+        let texture = material.map as THREE.CanvasTexture | null
+        if (!texture) {
+          texture = new THREE.CanvasTexture(canvas)
+          texture.colorSpace = THREE.SRGBColorSpace
+          texture.generateMipmaps = false
+          texture.minFilter = THREE.LinearFilter
+          texture.magFilter = THREE.LinearFilter
+          material.map = texture
+        }
+        texture.needsUpdate = true
+        material.depthTest = false
+        material.depthWrite = false
+        material.needsUpdate = true
+        badge.userData.scoreKey = scoreKey
+      }
+      badge.renderOrder = 12
+      const selected = selectedId === score.courtId
+      badge.scale.set(selected ? 8.2 : 6.8, selected ? 4.1 : 3.4, 1)
     }
   }
 
@@ -296,11 +337,17 @@ export class CourtScene {
   }
 
   resetCamera() {
-    if (!this.site) return
-    const focus = this.siteFocus(this.site)
-    this.controls.target.copy(focus)
-    this.camera.position.set(focus.x + 58, 54, focus.z + 108)
-    this.controls.update()
+    this.frameDefaultCamera()
+  }
+
+  sunScreenState() {
+    const projected = this.sunOrb.position.clone().project(this.camera)
+    return {
+      visible: this.sunOrb.visible,
+      inView: this.sunOrb.visible && projected.z < 1 && Math.abs(projected.x) <= 0.92 && Math.abs(projected.y) <= 0.92,
+      x: projected.x,
+      y: projected.y,
+    }
   }
 
   lookTopDown() {
@@ -327,8 +374,10 @@ export class CourtScene {
     const width = this.canvas.clientWidth || window.innerWidth
     const height = this.canvas.clientHeight || window.innerHeight
     this.camera.aspect = width / Math.max(height, 1)
+    this.camera.fov = this.camera.aspect < 0.8 ? 70 : this.camera.aspect > 1.7 && height < 520 ? 56 : 52
     this.camera.updateProjectionMatrix()
     this.renderer.setSize(width, height, false)
+    if (this.site && Math.abs(this.camera.aspect - this.framedAspect) > 0.2) this.frameDefaultCamera()
   }
 
   dispose() {
@@ -540,7 +589,9 @@ export class CourtScene {
       this.labelSprites.push(endA, endB)
 
       const badge = makeLabel('', '#1f8a4c')
-      badge.position.set(0, 9.2, 0)
+      badge.position.set(0, court.id % 2 === 0 ? 13.6 : 10.4, 0)
+      badge.scale.set(6.8, 3.4, 1)
+      badge.renderOrder = 12
       group.add(badge)
       this.badges.set(court.id, badge)
 
@@ -612,6 +663,8 @@ export class CourtScene {
   }
 
   setFloodlights(on: boolean) {
+    if (this.floodlightsOn === on) return
+    this.floodlightsOn = on
     this.siteGroup.traverse((object) => {
       if (object.userData.flood && object instanceof THREE.Mesh) {
         const material = object.material as THREE.MeshStandardMaterial
@@ -688,12 +741,6 @@ export class CourtScene {
       return
     }
 
-    if (this.osmMesh) {
-      this.siteGroup.remove(this.osmMesh)
-      this.disposeObject(this.osmMesh)
-      this.osmMesh = null
-    }
-
     const texture = new THREE.CanvasTexture(textureData.canvas)
     texture.colorSpace = THREE.SRGBColorSpace
     texture.anisotropy = Math.min(8, this.renderer.capabilities.getMaxAnisotropy())
@@ -708,16 +755,35 @@ export class CourtScene {
       metalness: 0,
       transparent: this.osmOpacity < 0.999,
       opacity: this.osmOpacity,
+      depthWrite: false,
     })
     const mesh = new THREE.Mesh(new THREE.PlaneGeometry(width, height), material)
     mesh.rotation.x = -Math.PI / 2
     mesh.position.set((eastMin + eastMax) / 2, 0.006, -((northMin + northMax) / 2))
     mesh.receiveShadow = true
-    mesh.visible = true
+    mesh.renderOrder = -2
+    mesh.visible = this.groundLayer === layer
     mesh.userData.osm = true
+    this.groundMeshes.set(layer, mesh)
     this.osmMesh = mesh
     this.siteGroup.add(mesh)
-    this.groundReady = true
+    this.groundReady = this.groundLayer === layer
+  }
+
+  private frameDefaultCamera() {
+    if (!this.site) return
+    const focus = this.siteFocus(this.site)
+    const aspect = this.camera.aspect || 1
+    const portrait = aspect < 0.8
+    const shortLandscape = aspect > 1.7 && (this.canvas.clientHeight || 0) < 520
+    const distance = portrait ? 292 : shortLandscape ? 176 : 168
+    const height = portrait ? 74 : shortLandscape ? 56 : 62
+    this.camera.fov = portrait ? 82 : shortLandscape ? 58 : 54
+    this.camera.position.set(focus.x + 12, height, focus.z - distance)
+    this.controls.target.set(focus.x - 2, portrait ? 22 : 40, focus.z + 4)
+    this.camera.updateProjectionMatrix()
+    this.controls.update()
+    this.framedAspect = this.camera.aspect
   }
 
   private clearGroup(group: THREE.Group) {

@@ -49,21 +49,13 @@ export function distToSegment(
   return Math.hypot(east - px, north - py)
 }
 
-export function zonedLocalToDate(dateStr: string, minutes: number, timeZone: string) {
-  const [year, month, day] = dateStr.split('-').map(Number)
-  const hour = Math.floor(minutes / 60)
-  const minute = minutes % 60
-  const utcGuess = Date.UTC(year, month - 1, day, hour, minute, 0)
-  let instant = utcGuess
-  for (let i = 0; i < 3; i += 1) {
-    const offset = zoneOffsetMs(new Date(instant), timeZone)
-    instant = utcGuess - offset
-  }
-  return new Date(instant)
-}
+const zoneFormatters = new Map<string, Intl.DateTimeFormat>()
+const hourOffsetCache = new Map<string, number>()
 
-function zoneOffsetMs(date: Date, timeZone: string) {
-  const parts = new Intl.DateTimeFormat('en-US', {
+function zoneFormatter(timeZone: string) {
+  const cached = zoneFormatters.get(timeZone)
+  if (cached) return cached
+  const formatter = new Intl.DateTimeFormat('en-US', {
     timeZone,
     hourCycle: 'h23',
     year: 'numeric',
@@ -72,7 +64,30 @@ function zoneOffsetMs(date: Date, timeZone: string) {
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',
-  }).formatToParts(date)
+  })
+  zoneFormatters.set(timeZone, formatter)
+  return formatter
+}
+
+export function zonedLocalToDate(dateStr: string, minutes: number, timeZone: string) {
+  const [year, month, day] = dateStr.split('-').map(Number)
+  const hour = Math.floor(minutes / 60)
+  const minute = minutes % 60
+  const utcGuess = Date.UTC(year, month - 1, day, hour, minute, 0)
+  const cacheKey = `${timeZone}|${dateStr}|${hour}`
+  const cachedOffset = hourOffsetCache.get(cacheKey)
+  if (cachedOffset !== undefined) return new Date(utcGuess - cachedOffset)
+  let instant = utcGuess
+  for (let i = 0; i < 3; i += 1) {
+    const offset = zoneOffsetMs(new Date(instant), timeZone)
+    instant = utcGuess - offset
+  }
+  hourOffsetCache.set(cacheKey, utcGuess - instant)
+  return new Date(instant)
+}
+
+function zoneOffsetMs(date: Date, timeZone: string) {
+  const parts = zoneFormatter(timeZone).formatToParts(date)
   const read = (type: string) => Number(parts.find((part) => part.type === type)?.value)
   const asUtc = Date.UTC(read('year'), read('month') - 1, read('day'), read('hour'), read('minute'), read('second'))
   return asUtc - date.getTime()

@@ -66,6 +66,7 @@ function ServeDiagram({ score, handed }: { score: CourtScore; handed: Handedness
 export default function App() {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const sceneRef = useRef<CourtScene | null>(null)
+  const detailRef = useRef<HTMLElement>(null)
   const [site, setSite] = useState<SiteModel>(() => withCourtFences(plaswijckSite))
   const [dateStr, setDateStr] = useState(() => localDateString(new Date(), 'Europe/Amsterdam'))
   const [minutes, setMinutes] = useState(() => {
@@ -76,8 +77,12 @@ export default function App() {
   const [playing, setPlaying] = useState(false)
   const [handed, setHanded] = useState<Handedness>('right')
   const [selectedId, setSelectedId] = useState<number | null>(null)
-  const [sheetOpen, setSheetOpen] = useState(false)
+  const [sheetOpen, setSheetOpen] = useState(() => window.innerWidth >= 920)
+  const [menuOpen, setMenuOpen] = useState(false)
   const [customOpen, setCustomOpen] = useState(false)
+  const [scrubDay, setScrubDay] = useState<number | null>(null)
+  const pendingDateRef = useRef<string | null>(null)
+  const dateRafRef = useRef(0)
   const [query, setQuery] = useState('')
   const [results, setResults] = useState<{ display_name: string; lat: string; lon: string }[]>([])
   const [bearing, setBearing] = useState(38.6)
@@ -92,7 +97,12 @@ export default function App() {
   const times = useMemo(() => sunTimes(dateStr, site.lat, site.lon, site.timezone), [dateStr, site.lat, site.lon, site.timezone])
   const scores = useMemo(() => scoreCourts(site, sun, handed), [site, sun, handed])
   const samples = useMemo(
-    () => daylightSamples(site, handed, (minute) => sunAt(zonedLocalToDate(dateStr, minute, site.timezone), site.lat, site.lon)),
+    () => daylightSamples(
+      site,
+      handed,
+      (minute) => sunAt(zonedLocalToDate(dateStr, minute, site.timezone), site.lat, site.lon),
+      dateStr,
+    ),
     [site, dateStr, handed],
   )
   const selected = scores.find((score) => score.courtId === selectedId) ?? null
@@ -152,6 +162,7 @@ export default function App() {
       today,
       solarArc(`${arcYear}-06-21`, site.lat, site.lon, site.timezone),
       solarArc(`${arcYear}-12-21`, site.lat, site.lon, site.timezone),
+      `${arcYear}|${site.lat}|${site.lon}|${site.timezone}`,
     )
   }, [site, dateStr])
 
@@ -178,6 +189,36 @@ export default function App() {
     return () => window.clearInterval(timer)
   }, [playing])
 
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      if (customOpen) {
+        setCustomOpen(false)
+        return
+      }
+      if (menuOpen) {
+        setMenuOpen(false)
+        return
+      }
+      if (selectedId !== null) {
+        setSelectedId(null)
+        return
+      }
+      if (sheetOpen) setSheetOpen(false)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [customOpen, menuOpen, selectedId, sheetOpen])
+
+  useEffect(() => {
+    if (selectedId === null) return
+    detailRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+  }, [selectedId, sheetOpen])
+
+  useEffect(() => () => {
+    if (dateRafRef.current) cancelAnimationFrame(dateRafRef.current)
+  }, [])
+
   const jumpTo = (date: Date | null) => {
     if (!date) return
     setMinutes(localMinutes(date, site.timezone))
@@ -193,8 +234,14 @@ export default function App() {
     setStatus('Searching…')
     try {
       const found = await searchPlaces(query)
-      setResults(found)
-      setStatus(found.length ? '' : 'No places found')
+      const seen = new Set<string>()
+      const unique = found.filter((item) => {
+        if (seen.has(item.display_name)) return false
+        seen.add(item.display_name)
+        return true
+      })
+      setResults(unique)
+      setStatus(unique.length ? '' : 'No places found')
     } catch {
       setStatus('Place search is unavailable right now')
     }
@@ -234,16 +281,46 @@ export default function App() {
     sceneRef.current?.resetCamera()
   }
 
+  const commitDate = (next: string) => {
+    pendingDateRef.current = next
+    if (dateRafRef.current) return
+    dateRafRef.current = requestAnimationFrame(() => {
+      dateRafRef.current = 0
+      const value = pendingDateRef.current
+      if (value) setDateStr(value)
+    })
+  }
+
+  const scrubToDay = (day: number) => {
+    setScrubDay(day)
+    commitDate(dateFromDayOfYear(year, day))
+  }
+
+  const goToday = () => {
+    setScrubDay(null)
+    setDateStr(localDateString(new Date(), site.timezone))
+    setMinutes(localMinutes(new Date(), site.timezone))
+  }
+
+  const shownDay = scrubDay ?? dayIndex
+  const shownDate = scrubDay == null ? dateStr : dateFromDayOfYear(year, scrubDay)
+
   return (
     <div className="app">
       <canvas ref={canvasRef} className="scene" />
       {webglError && <div className="fatal">This prototype needs WebGL. {webglError}</div>}
 
       <header className="topbar">
-        <div>
+        <div className="brand">
           <p className="eyebrow">Serve sun</p>
           <h1>{site.name}</h1>
           <p className="sub">{site.address}</p>
+        </div>
+        <div className="sun-readout">
+          <strong>{atmosphere.label}</strong>
+          <span>{formatInZone(instant, site.timezone, { weekday: 'short', hour: '2-digit', minute: '2-digit' })}</span>
+          <span>Az {Math.round(sun.bearing)}° {compassLabel(sun.bearing)}</span>
+          <span>El {sun.altitude.toFixed(1)}°</span>
         </div>
         <div className="top-actions">
           <button className={handed === 'right' ? 'chip active' : 'chip'} onClick={() => setHanded('right')}>Right-handed</button>
@@ -271,18 +348,37 @@ export default function App() {
             </button>
           )}
         </div>
-        <div className="sun-readout">
-          <strong>{atmosphere.label}</strong>
-          <span>{formatInZone(instant, site.timezone, { weekday: 'short', hour: '2-digit', minute: '2-digit' })}</span>
-          <span>Az {Math.round(sun.bearing)}° {compassLabel(sun.bearing)}</span>
-          <span>El {sun.altitude.toFixed(1)}°</span>
-        </div>
+        <button
+          className="icon-btn menu-btn"
+          aria-label="More controls"
+          aria-expanded={menuOpen}
+          onClick={() => setMenuOpen((open) => !open)}
+        >
+          More
+        </button>
       </header>
 
-      <aside className={sheetOpen ? 'panel open' : 'panel'}>
-        <button className="sheet-handle" onClick={() => setSheetOpen((open) => !open)} aria-expanded={sheetOpen}>
-          {sheetOpen ? 'Hide courts' : 'Best courts'}
+      {best && bestCourt && !sheetOpen && (
+        <button className="courts-pill" onClick={() => setSheetOpen(true)}>
+          <span>Best courts</span>
+          <strong>{bestCourt.name}</strong>
+          <b style={{ background: scoreColor(best.bestScore) }}>{best.bestScore}</b>
         </button>
+      )}
+
+      {sheetOpen && (
+        <button className="sheet-backdrop" aria-label="Close courts" onClick={() => { setSheetOpen(false); setSelectedId(null) }} />
+      )}
+
+      <aside className={sheetOpen ? 'panel open' : 'panel'}>
+        <div className="panel-head">
+          <button className="sheet-handle" onClick={() => { setSheetOpen(false); setSelectedId(null) }} aria-expanded={sheetOpen}>
+            Hide courts
+          </button>
+          <button className="panel-close" onClick={() => { setSelectedId(null); setSheetOpen(false) }} aria-label="Close courts">
+            Close
+          </button>
+        </div>
         {best && bestCourt && (
           <button className="best-card" onClick={() => chooseCourt(best.courtId)}>
             <span className="rank">Best now</span>
@@ -292,21 +388,28 @@ export default function App() {
           </button>
         )}
         {selected && selectedCourt && (
-          <section className="detail">
-            <h2>{selectedCourt.name}</h2>
+          <section className="detail" ref={detailRef}>
+            <div className="detail-head">
+              <h2>{selectedCourt.name}</h2>
+              <button className="chip" onClick={() => setSelectedId(null)}>Close details</button>
+            </div>
             <p>{selectedCourt.axisNote}. End A serves toward {Math.round(selectedCourt.endA.serveBearing)}°, End B toward {Math.round(selectedCourt.endB.serveBearing)}°.</p>
-            <ServeDiagram score={selected} handed={handed} />
-            <div className="ends">
-              {([selected.endA, selected.endB] as const).map((end) => (
-                <article key={end.end} className={selected.bestEnd === end.end ? 'end best' : 'end'}>
-                  <header>
-                    <strong>End {end.end}</strong>
-                    <b style={{ color: scoreColor(end.score) }}>{end.score}</b>
-                  </header>
-                  <p>{end.summary}</p>
-                  <small>Glare {end.glare} · shade {Math.round(end.shade * 100)}%</small>
-                </article>
-              ))}
+            <div className="detail-body">
+              <ServeDiagram score={selected} handed={handed} />
+              <div className="detail-stats">
+                <div className="ends">
+                  {([selected.endA, selected.endB] as const).map((end) => (
+                    <article key={end.end} className={selected.bestEnd === end.end ? 'end best' : 'end'}>
+                      <header>
+                        <strong>End {end.end}</strong>
+                        <b style={{ color: scoreColor(end.score) }}>{end.score}</b>
+                      </header>
+                      <p>{end.summary}</p>
+                      <small>Glare {end.glare} · shade {Math.round(end.shade * 100)}%</small>
+                    </article>
+                  ))}
+                </div>
+              </div>
             </div>
             <dl className="solar-stats">
               <div><dt>Sunrise</dt><dd>{times.sunrise ? formatInZone(times.sunrise, site.timezone, { hour: '2-digit', minute: '2-digit' }) : '—'}</dd></div>
@@ -340,33 +443,21 @@ export default function App() {
         <p className="attrib">{groundAttribution(groundLayer, site.lat, site.lon)}</p>
       </aside>
 
-      <footer className="dock">
-        <div className="transport">
-          <button className="play" onClick={() => setPlaying((value) => !value)}>{playing ? 'Pause' : 'Play'}</button>
-          <button onClick={() => jumpTo(times.sunrise)}>Sunrise</button>
-          <button onClick={() => jumpTo(times.solarNoon)}>Noon</button>
-          <button onClick={() => jumpTo(times.sunset)}>Sunset</button>
-          <button onClick={() => { setDateStr(localDateString(new Date(), site.timezone)); setMinutes(localMinutes(new Date(), site.timezone)) }}>Now</button>
-          <input type="date" value={dateStr} onChange={(event) => setDateStr(event.target.value)} />
+      <footer className="dock" onPointerDown={(event) => event.stopPropagation()}>
+        <div className="date-step">
+          <span className="date-label">{formatDayLabel(shownDate)}</span>
+          <label className="scrub date-scrub dock-date-scrub">
+            <input
+              type="range"
+              min={1}
+              max={yearDays}
+              value={shownDay}
+              aria-label="Day of year"
+              onChange={(event) => scrubToDay(Number(event.target.value))}
+            />
+          </label>
+          <button type="button" className="today-btn" onClick={goToday}>Today</button>
         </div>
-        <div className="season-row">
-          <button className="chip" onClick={() => setDateStr(localDateString(new Date(), site.timezone))}>Today</button>
-          <button className={dateStr.endsWith('-03-20') ? 'chip active' : 'chip'} onClick={() => setDateStr(`${year}-03-20`)}>Mar 20 equinox</button>
-          <button className={dateStr.endsWith('-06-21') ? 'chip active' : 'chip'} onClick={() => setDateStr(`${year}-06-21`)}>Jun 21 solstice</button>
-          <button className={dateStr.endsWith('-09-22') ? 'chip active' : 'chip'} onClick={() => setDateStr(`${year}-09-22`)}>Sep 22 equinox</button>
-          <button className={dateStr.endsWith('-12-21') ? 'chip active' : 'chip'} onClick={() => setDateStr(`${year}-12-21`)}>Dec 21 solstice</button>
-        </div>
-        <label className="scrub date-scrub">
-          <span>{formatDayLabel(dateStr)}</span>
-          <input
-            type="range"
-            min={1}
-            max={yearDays}
-            value={dayIndex}
-            aria-label="Day of year"
-            onChange={(event) => setDateStr(dateFromDayOfYear(year, Number(event.target.value)))}
-          />
-        </label>
         <div className="quality" aria-hidden="true">
           {samples.map((sample) => (
             <span key={sample.minute} style={{ background: scoreColor(sample.score) }} title={`${minutesLabel(sample.minute)} · ${sample.score}`} />
@@ -384,20 +475,95 @@ export default function App() {
             onChange={(event) => setMinutes(Number(event.target.value))}
           />
         </label>
-        <label className="osm-opacity">
-          <span>Map {Math.round(osmOpacity * 100)}%</span>
-          <input
-            type="range"
-            min={0.15}
-            max={1}
-            step={0.01}
-            value={osmOpacity}
-            disabled={groundLayer === 'off'}
-            aria-label="Ground layer opacity"
-            onChange={(event) => setOsmOpacity(Number(event.target.value))}
-          />
-        </label>
       </footer>
+
+      {menuOpen && (
+        <div className="menu-layer" onClick={() => setMenuOpen(false)}>
+          <div className="menu-sheet" role="dialog" aria-label="More controls" onClick={(event) => event.stopPropagation()}>
+            <div className="menu-head">
+              <strong>Controls</strong>
+              <button className="chip" onClick={() => setMenuOpen(false)}>Close</button>
+            </div>
+            <div className="menu-block">
+              <p>Hand</p>
+              <div className="menu-row">
+                <button className={handed === 'right' ? 'chip active' : 'chip'} onClick={() => setHanded('right')}>Right-handed</button>
+                <button className={handed === 'left' ? 'chip active' : 'chip'} onClick={() => setHanded('left')}>Left-handed</button>
+              </div>
+            </div>
+            <div className="menu-block">
+              <p>Ground</p>
+              <div className="layer-switch" role="group" aria-label="Ground layer">
+                {([
+                  ['satellite', 'Satellite'],
+                  ['osm', 'OSM'],
+                  ['off', 'Off'],
+                ] as const).map(([value, label]) => (
+                  <button
+                    key={value}
+                    className={groundLayer === value ? 'chip active' : 'chip'}
+                    aria-pressed={groundLayer === value}
+                    onClick={() => setGroundLayer(value)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <label className="osm-opacity">
+                <span>Map {Math.round(osmOpacity * 100)}%</span>
+                <input
+                  type="range"
+                  min={0.15}
+                  max={1}
+                  step={0.01}
+                  value={osmOpacity}
+                  disabled={groundLayer === 'off'}
+                  aria-label="Ground layer opacity"
+                  onChange={(event) => setOsmOpacity(Number(event.target.value))}
+                />
+              </label>
+            </div>
+            <div className="menu-block">
+              <p>Time</p>
+              <div className="menu-row">
+                <button className="play" onClick={() => setPlaying((value) => !value)}>{playing ? 'Pause' : 'Play'}</button>
+                <button className="chip" onClick={() => jumpTo(times.sunrise)}>Sunrise</button>
+                <button className="chip" onClick={() => jumpTo(times.solarNoon)}>Noon</button>
+                <button className="chip" onClick={() => jumpTo(times.sunset)}>Sunset</button>
+                <button className="chip" onClick={goToday}>Now</button>
+              </div>
+            </div>
+            <div className="menu-block">
+              <p>Season</p>
+              <div className="menu-row">
+                <button className={dateStr.endsWith('-03-20') ? 'chip active' : 'chip'} onClick={() => { setScrubDay(null); setDateStr(`${year}-03-20`) }}>Mar 20</button>
+                <button className={dateStr.endsWith('-06-21') ? 'chip active' : 'chip'} onClick={() => { setScrubDay(null); setDateStr(`${year}-06-21`) }}>Jun 21</button>
+                <button className={dateStr.endsWith('-09-22') ? 'chip active' : 'chip'} onClick={() => { setScrubDay(null); setDateStr(`${year}-09-22`) }}>Sep 22</button>
+                <button className={dateStr.endsWith('-12-21') ? 'chip active' : 'chip'} onClick={() => { setScrubDay(null); setDateStr(`${year}-12-21`) }}>Dec 21</button>
+              </div>
+              <label className="scrub date-scrub">
+                <span>{formatDayLabel(dateStr)}</span>
+                <input
+                  type="range"
+                  min={1}
+                  max={yearDays}
+                  value={shownDay}
+                  aria-label="Day of year"
+                  onChange={(event) => scrubToDay(Number(event.target.value))}
+                />
+              </label>
+            </div>
+            <div className="menu-row">
+              <button className="chip" onClick={() => { setMenuOpen(false); setCustomOpen(true) }}>Any location</button>
+              {site.custom && (
+                <button className="chip" onClick={() => { setSite(withCourtFences(plaswijckSite)); setSelectedId(null); setMenuOpen(false); sceneRef.current?.resetCamera() }}>
+                  Plaswijck
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {customOpen && (
         <div className="modal" role="dialog" aria-label="Try any location">

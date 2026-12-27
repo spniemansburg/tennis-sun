@@ -28,7 +28,17 @@ function sundialColor(altitude: number) {
   return '#fff2bf'
 }
 
+const gradientCache = new Map<string, string>()
+const arcCache = new Map<string, { bearing: number; altitude: number; minute: number }[]>()
+
+function dayCacheKey(dateStr: string, lat: number, lon: number, timeZone: string, extra = '') {
+  return `${dateStr}|${lat}|${lon}|${timeZone}|${extra}`
+}
+
 export function sundialTrackGradient(dateStr: string, lat: number, lon: number, timeZone: string) {
+  const key = dayCacheKey(dateStr, lat, lon, timeZone)
+  const cached = gradientCache.get(key)
+  if (cached) return cached
   const stops: string[] = []
   for (let minute = 0; minute <= 1440; minute += 8) {
     const sampleMinute = Math.min(minute, 24 * 60 - 1)
@@ -36,7 +46,9 @@ export function sundialTrackGradient(dateStr: string, lat: number, lon: number, 
     const pct = (minute / 1440) * 100
     stops.push(`${sundialColor(sun.altitude)} ${pct.toFixed(2)}%`)
   }
-  return `linear-gradient(90deg, ${stops.join(', ')})`
+  const gradient = `linear-gradient(90deg, ${stops.join(', ')})`
+  gradientCache.set(key, gradient)
+  return gradient
 }
 
 export function solarArc(
@@ -46,12 +58,16 @@ export function solarArc(
   timeZone: string,
   stepMinutes = 4,
 ) {
+  const key = dayCacheKey(dateStr, lat, lon, timeZone, String(stepMinutes))
+  const cached = arcCache.get(key)
+  if (cached) return cached
   const points: { bearing: number; altitude: number; minute: number }[] = []
   for (let minute = 0; minute <= 24 * 60; minute += stepMinutes) {
     const date = zonedLocalToDate(dateStr, Math.min(minute, 24 * 60 - 1), timeZone)
     const sun = sunAt(date, lat, lon)
     points.push({ bearing: sun.bearing, altitude: sun.altitude, minute })
   }
+  arcCache.set(key, points)
   return points
 }
 
