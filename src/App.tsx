@@ -8,15 +8,6 @@ import { groundAttribution } from './osmGround'
 import type { CourtScore, GroundLayer, Handedness, SiteModel } from './types'
 import './index.css'
 
-function shiftDate(dateStr: string, delta: number) {
-  const [year, month, day] = dateStr.split('-').map(Number)
-  const next = new Date(Date.UTC(year, month - 1, day + delta))
-  const nextYear = next.getUTCFullYear()
-  const nextMonth = String(next.getUTCMonth() + 1).padStart(2, '0')
-  const nextDay = String(next.getUTCDate()).padStart(2, '0')
-  return `${nextYear}-${nextMonth}-${nextDay}`
-}
-
 function withCourtFences(site: SiteModel): SiteModel {
   const fences = site.fences.map((fence) => [...fence])
   const banks = new Map<string, typeof site.courts>()
@@ -89,7 +80,9 @@ export default function App() {
   const [sheetOpen, setSheetOpen] = useState(() => window.innerWidth >= 920)
   const [menuOpen, setMenuOpen] = useState(false)
   const [customOpen, setCustomOpen] = useState(false)
-  const dateInputRef = useRef<HTMLInputElement>(null)
+  const [scrubDay, setScrubDay] = useState<number | null>(null)
+  const pendingDateRef = useRef<string | null>(null)
+  const dateRafRef = useRef(0)
   const [query, setQuery] = useState('')
   const [results, setResults] = useState<{ display_name: string; lat: string; lon: string }[]>([])
   const [bearing, setBearing] = useState(38.6)
@@ -104,7 +97,12 @@ export default function App() {
   const times = useMemo(() => sunTimes(dateStr, site.lat, site.lon, site.timezone), [dateStr, site.lat, site.lon, site.timezone])
   const scores = useMemo(() => scoreCourts(site, sun, handed), [site, sun, handed])
   const samples = useMemo(
-    () => daylightSamples(site, handed, (minute) => sunAt(zonedLocalToDate(dateStr, minute, site.timezone), site.lat, site.lon)),
+    () => daylightSamples(
+      site,
+      handed,
+      (minute) => sunAt(zonedLocalToDate(dateStr, minute, site.timezone), site.lat, site.lon),
+      dateStr,
+    ),
     [site, dateStr, handed],
   )
   const selected = scores.find((score) => score.courtId === selectedId) ?? null
@@ -164,6 +162,7 @@ export default function App() {
       today,
       solarArc(`${arcYear}-06-21`, site.lat, site.lon, site.timezone),
       solarArc(`${arcYear}-12-21`, site.lat, site.lon, site.timezone),
+      `${arcYear}|${site.lat}|${site.lon}|${site.timezone}`,
     )
   }, [site, dateStr])
 
@@ -215,6 +214,10 @@ export default function App() {
     if (selectedId === null) return
     detailRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
   }, [selectedId, sheetOpen])
+
+  useEffect(() => () => {
+    if (dateRafRef.current) cancelAnimationFrame(dateRafRef.current)
+  }, [])
 
   const jumpTo = (date: Date | null) => {
     if (!date) return
@@ -278,21 +281,29 @@ export default function App() {
     sceneRef.current?.resetCamera()
   }
 
-  const openDatePicker = () => {
-    const input = dateInputRef.current
-    if (!input) return
-    try {
-      if (typeof input.showPicker === 'function') input.showPicker()
-      else input.click()
-    } catch {
-      input.click()
-    }
+  const commitDate = (next: string) => {
+    pendingDateRef.current = next
+    if (dateRafRef.current) return
+    dateRafRef.current = requestAnimationFrame(() => {
+      dateRafRef.current = 0
+      const value = pendingDateRef.current
+      if (value) setDateStr(value)
+    })
+  }
+
+  const scrubToDay = (day: number) => {
+    setScrubDay(day)
+    commitDate(dateFromDayOfYear(year, day))
   }
 
   const goToday = () => {
+    setScrubDay(null)
     setDateStr(localDateString(new Date(), site.timezone))
     setMinutes(localMinutes(new Date(), site.timezone))
   }
+
+  const shownDay = scrubDay ?? dayIndex
+  const shownDate = scrubDay == null ? dateStr : dateFromDayOfYear(year, scrubDay)
 
   return (
     <div className="app">
@@ -432,19 +443,19 @@ export default function App() {
         <p className="attrib">{groundAttribution(groundLayer, site.lat, site.lon)}</p>
       </aside>
 
-      <footer className="dock">
+      <footer className="dock" onPointerDown={(event) => event.stopPropagation()}>
         <div className="date-step">
-          <button type="button" aria-label="Previous day" onClick={() => setDateStr((current) => shiftDate(current, -1))}>‹</button>
-          <button type="button" className="date-label" onClick={openDatePicker}>{formatDayLabel(dateStr)}</button>
-          <input
-            ref={dateInputRef}
-            className="date-input"
-            type="date"
-            value={dateStr}
-            aria-label="Choose date"
-            onChange={(event) => setDateStr(event.target.value)}
-          />
-          <button type="button" aria-label="Next day" onClick={() => setDateStr((current) => shiftDate(current, 1))}>›</button>
+          <span className="date-label">{formatDayLabel(shownDate)}</span>
+          <label className="scrub date-scrub dock-date-scrub">
+            <input
+              type="range"
+              min={1}
+              max={yearDays}
+              value={shownDay}
+              aria-label="Day of year"
+              onChange={(event) => scrubToDay(Number(event.target.value))}
+            />
+          </label>
           <button type="button" className="today-btn" onClick={goToday}>Today</button>
         </div>
         <div className="quality" aria-hidden="true">
@@ -525,10 +536,10 @@ export default function App() {
             <div className="menu-block">
               <p>Season</p>
               <div className="menu-row">
-                <button className={dateStr.endsWith('-03-20') ? 'chip active' : 'chip'} onClick={() => setDateStr(`${year}-03-20`)}>Mar 20</button>
-                <button className={dateStr.endsWith('-06-21') ? 'chip active' : 'chip'} onClick={() => setDateStr(`${year}-06-21`)}>Jun 21</button>
-                <button className={dateStr.endsWith('-09-22') ? 'chip active' : 'chip'} onClick={() => setDateStr(`${year}-09-22`)}>Sep 22</button>
-                <button className={dateStr.endsWith('-12-21') ? 'chip active' : 'chip'} onClick={() => setDateStr(`${year}-12-21`)}>Dec 21</button>
+                <button className={dateStr.endsWith('-03-20') ? 'chip active' : 'chip'} onClick={() => { setScrubDay(null); setDateStr(`${year}-03-20`) }}>Mar 20</button>
+                <button className={dateStr.endsWith('-06-21') ? 'chip active' : 'chip'} onClick={() => { setScrubDay(null); setDateStr(`${year}-06-21`) }}>Jun 21</button>
+                <button className={dateStr.endsWith('-09-22') ? 'chip active' : 'chip'} onClick={() => { setScrubDay(null); setDateStr(`${year}-09-22`) }}>Sep 22</button>
+                <button className={dateStr.endsWith('-12-21') ? 'chip active' : 'chip'} onClick={() => { setScrubDay(null); setDateStr(`${year}-12-21`) }}>Dec 21</button>
               </div>
               <label className="scrub date-scrub">
                 <span>{formatDayLabel(dateStr)}</span>
@@ -536,9 +547,9 @@ export default function App() {
                   type="range"
                   min={1}
                   max={yearDays}
-                  value={dayIndex}
+                  value={shownDay}
                   aria-label="Day of year"
-                  onChange={(event) => setDateStr(dateFromDayOfYear(year, Number(event.target.value)))}
+                  onChange={(event) => scrubToDay(Number(event.target.value))}
                 />
               </label>
             </div>

@@ -90,6 +90,8 @@ export class CourtScene {
   private sunRay: THREE.Line
   private courtPick: THREE.Object3D[] = []
   private badges = new Map<number, THREE.Sprite>()
+  private floodlightsOn: boolean | null = null
+  private seasonArcKey = ''
   private site: SiteModel | null = null
   private osmMesh: THREE.Mesh | null = null
   private groundMeshes = new Map<Exclude<GroundLayer, 'off'>, THREE.Mesh>()
@@ -168,6 +170,8 @@ export class CourtScene {
     this.clearGroup(this.siteGroup)
     this.courtPick = []
     this.badges.clear()
+    this.floodlightsOn = null
+    this.seasonArcKey = ''
     this.clayMaterials = []
     this.labelSprites = []
     this.buildGround(site)
@@ -188,15 +192,24 @@ export class CourtScene {
     this.frameDefaultCamera()
   }
 
-  setSkyArcs(today: { bearing: number; altitude: number }[], june: { bearing: number; altitude: number }[], december: { bearing: number; altitude: number }[]) {
+  setSkyArcs(
+    today: { bearing: number; altitude: number }[],
+    june: { bearing: number; altitude: number }[],
+    december: { bearing: number; altitude: number }[],
+    seasonKey = '',
+  ) {
+    const rebuildSeason = seasonKey !== this.seasonArcKey
     for (const child of [...this.skyGroup.children]) {
-      if (child.userData.arc) {
-        this.skyGroup.remove(child)
-        this.disposeObject(child)
-      }
+      if (!child.userData.arc) continue
+      if (!rebuildSeason && (child.userData.arc === 'June' || child.userData.arc === 'December')) continue
+      this.skyGroup.remove(child)
+      this.disposeObject(child)
     }
-    this.skyGroup.add(this.makeArc(june, '#f0c36a', 0.55, 'June'))
-    this.skyGroup.add(this.makeArc(december, '#8eb7e8', 0.55, 'December'))
+    if (rebuildSeason) {
+      this.skyGroup.add(this.makeArc(june, '#f0c36a', 0.55, 'June'))
+      this.skyGroup.add(this.makeArc(december, '#8eb7e8', 0.55, 'December'))
+      this.seasonArcKey = seasonKey
+    }
     this.skyGroup.add(this.makeArc(today, '#fff4cc', 0.95, 'Today'))
   }
 
@@ -217,9 +230,11 @@ export class CourtScene {
     const orbPos = sunOnDome(sun.bearing, sun.altitude, focus)
     this.sunOrb.position.copy(orbPos)
     this.sunOrb.visible = sun.altitude > -4
-    const rayPoints = [orbPos, focus.clone().setY(1.2)]
-    this.sunRay.geometry.dispose()
-    this.sunRay.geometry = new THREE.BufferGeometry().setFromPoints(rayPoints)
+    const rayPositions = this.sunRay.geometry.getAttribute('position')
+    rayPositions.setXYZ(0, orbPos.x, orbPos.y, orbPos.z)
+    rayPositions.setXYZ(1, focus.x, 1.2, focus.z)
+    rayPositions.needsUpdate = true
+    this.sunRay.geometry.computeBoundingSphere()
     this.sunRay.visible = sun.altitude > -1
   }
 
@@ -264,34 +279,45 @@ export class CourtScene {
     for (const score of scores) {
       const badge = this.badges.get(score.courtId)
       if (!badge) continue
-      const canvas = document.createElement('canvas')
-      const scale = 4
-      canvas.width = 256 * scale
-      canvas.height = 128 * scale
-      const ctx = canvas.getContext('2d')
-      if (ctx) {
-        ctx.scale(scale, scale)
-        ctx.fillStyle = scoreColor(score.bestScore)
-        ctx.beginPath()
-        ctx.roundRect(16, 24, 224, 80, 28)
-        ctx.fill()
-        ctx.fillStyle = '#fffaf3'
-        ctx.font = '800 44px Outfit, "Segoe UI", sans-serif'
-        ctx.textAlign = 'center'
-        ctx.textBaseline = 'middle'
-        ctx.fillText(`${score.bestScore}  ${score.bestEnd}`, 128, 66)
-      }
-      const texture = new THREE.CanvasTexture(canvas)
-      texture.colorSpace = THREE.SRGBColorSpace
-      texture.generateMipmaps = false
-      texture.minFilter = THREE.LinearFilter
-      texture.magFilter = THREE.LinearFilter
       const material = badge.material as THREE.SpriteMaterial
-      material.map?.dispose()
-      material.map = texture
-      material.depthTest = false
-      material.depthWrite = false
-      material.needsUpdate = true
+      const scoreKey = `${score.bestScore}|${score.bestEnd}`
+      if (badge.userData.scoreKey !== scoreKey) {
+        const canvas = (badge.userData.scoreCanvas as HTMLCanvasElement | undefined) ?? document.createElement('canvas')
+        const scale = 4
+        if (!badge.userData.scoreCanvas) {
+          canvas.width = 256 * scale
+          canvas.height = 128 * scale
+          badge.userData.scoreCanvas = canvas
+        }
+        const ctx = canvas.getContext('2d')
+        if (ctx) {
+          ctx.setTransform(scale, 0, 0, scale, 0, 0)
+          ctx.clearRect(0, 0, 256, 128)
+          ctx.fillStyle = scoreColor(score.bestScore)
+          ctx.beginPath()
+          ctx.roundRect(16, 24, 224, 80, 28)
+          ctx.fill()
+          ctx.fillStyle = '#fffaf3'
+          ctx.font = '800 44px Outfit, "Segoe UI", sans-serif'
+          ctx.textAlign = 'center'
+          ctx.textBaseline = 'middle'
+          ctx.fillText(`${score.bestScore}  ${score.bestEnd}`, 128, 66)
+        }
+        let texture = material.map as THREE.CanvasTexture | null
+        if (!texture) {
+          texture = new THREE.CanvasTexture(canvas)
+          texture.colorSpace = THREE.SRGBColorSpace
+          texture.generateMipmaps = false
+          texture.minFilter = THREE.LinearFilter
+          texture.magFilter = THREE.LinearFilter
+          material.map = texture
+        }
+        texture.needsUpdate = true
+        material.depthTest = false
+        material.depthWrite = false
+        material.needsUpdate = true
+        badge.userData.scoreKey = scoreKey
+      }
       badge.renderOrder = 12
       const selected = selectedId === score.courtId
       badge.scale.set(selected ? 8.2 : 6.8, selected ? 4.1 : 3.4, 1)
@@ -637,6 +663,8 @@ export class CourtScene {
   }
 
   setFloodlights(on: boolean) {
+    if (this.floodlightsOn === on) return
+    this.floodlightsOn = on
     this.siteGroup.traverse((object) => {
       if (object.userData.flood && object instanceof THREE.Mesh) {
         const material = object.material as THREE.MeshStandardMaterial

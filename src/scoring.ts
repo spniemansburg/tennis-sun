@@ -2,6 +2,117 @@ import { bearingVector, distToSegment, pointInRing, wrap180 } from './geo'
 import type { Court, CourtScore, DaySample, EndScore, Handedness, SiteModel, SunState } from './types'
 
 const COURT_LENGTH = 23.77
+const SHADE_CELL = 12
+
+interface IndexedBuilding {
+  height: number
+  ring: [number, number][]
+  minE: number
+  maxE: number
+  minN: number
+  maxN: number
+}
+
+interface ShadeIndex {
+  buildings: IndexedBuilding[]
+  trees: SiteModel['trees']
+  fences: { ax: number; ay: number; bx: number; by: number }[]
+  buildingCells: Map<number, number[]>
+  treeCells: Map<number, number[]>
+  fenceCells: Map<number, number[]>
+  buildingStamp: Uint32Array
+  treeStamp: Uint32Array
+  fenceStamp: Uint32Array
+  stamp: number
+}
+
+const shadeIndexes = new WeakMap<SiteModel, ShadeIndex>()
+const baselineCache = new WeakMap<Court, { A: { east: number; north: number }[]; B: { east: number; north: number }[] }>()
+const daySampleCache = new WeakMap<SiteModel, Map<string, DaySample[]>>()
+
+function addCell(map: Map<number, number[]>, key: number, index: number) {
+  const list = map.get(key)
+  if (list) list.push(index)
+  else map.set(key, [index])
+}
+
+function coverCells(minE: number, maxE: number, minN: number, maxN: number, visit: (key: number) => void) {
+  const x0 = Math.floor(minE / SHADE_CELL)
+  const x1 = Math.floor(maxE / SHADE_CELL)
+  const y0 = Math.floor(minN / SHADE_CELL)
+  const y1 = Math.floor(maxN / SHADE_CELL)
+  for (let x = x0; x <= x1; x += 1) {
+    for (let y = y0; y <= y1; y += 1) visit((x + 512) * 1024 + (y + 512))
+  }
+}
+
+function shadeIndexFor(site: SiteModel) {
+  const cached = shadeIndexes.get(site)
+  if (cached) return cached
+  const buildings: IndexedBuilding[] = site.buildings.map((building) => {
+    let minE = Infinity
+    let maxE = -Infinity
+    let minN = Infinity
+    let maxN = -Infinity
+    for (const [east, north] of building.ring) {
+      minE = Math.min(minE, east)
+      maxE = Math.max(maxE, east)
+      minN = Math.min(minN, north)
+      maxN = Math.max(maxN, north)
+    }
+    return { height: building.height, ring: building.ring, minE, maxE, minN, maxN }
+  })
+  const fences: ShadeIndex['fences'] = []
+  for (const fence of site.fences) {
+    for (let i = 0; i < fence.length - 1; i += 1) {
+      const [ax, ay] = fence[i]
+      const [bx, by] = fence[i + 1]
+      fences.push({ ax, ay, bx, by })
+    }
+  }
+  const index: ShadeIndex = {
+    buildings,
+    trees: site.trees,
+    fences,
+    buildingCells: new Map(),
+    treeCells: new Map(),
+    fenceCells: new Map(),
+    buildingStamp: new Uint32Array(buildings.length),
+    treeStamp: new Uint32Array(site.trees.length),
+    fenceStamp: new Uint32Array(fences.length),
+    stamp: 1,
+  }
+  buildings.forEach((building, i) => {
+    coverCells(building.minE, building.maxE, building.minN, building.maxN, (key) => addCell(index.buildingCells, key, i))
+  })
+  site.trees.forEach((tree, i) => {
+    coverCells(tree.east - tree.radius, tree.east + tree.radius, tree.north - tree.radius, tree.north + tree.radius, (key) => {
+      addCell(index.treeCells, key, i)
+    })
+  })
+  fences.forEach((fence, i) => {
+    coverCells(
+      Math.min(fence.ax, fence.bx) - 0.45,
+      Math.max(fence.ax, fence.bx) + 0.45,
+      Math.min(fence.ay, fence.by) - 0.45,
+      Math.max(fence.ay, fence.by) + 0.45,
+      (key) => addCell(index.fenceCells, key, i),
+    )
+  })
+  shadeIndexes.set(site, index)
+  return index
+}
+
+function nextStamp(index: ShadeIndex) {
+  index.stamp += 1
+  if (index.stamp === 0xffffffff) {
+    index.buildingStamp.fill(0)
+    index.treeStamp.fill(0)
+    index.fenceStamp.fill(0)
+    index.stamp = 1
+  }
+  return index.stamp
+}
 
 export function shadeFraction(
   sun: SunState,
@@ -20,25 +131,49 @@ export function isShaded(east: number, north: number, height: number, sun: SunSt
   if (sun.altitude <= 0.2) return true
   const dir = bearingVector(sun.bearing)
   const tanAlt = Math.tan((sun.altitude * Math.PI) / 180)
+  const index = shadeIndexFor(site)
   for (let dist = 1.5; dist < 190; dist += 2.2) {
     const rayEast = east + dir.east * dist
     const rayNorth = north + dir.north * dist
     const rayHeight = height + dist * tanAlt
-    for (const building of site.buildings) {
-      if (rayHeight < building.height && pointInRing(rayEast, rayNorth, building.ring)) return true
-    }
-    for (const tree of site.trees) {
-      const canopyBase = tree.height * 0.38
-      if (rayHeight < tree.height && rayHeight > canopyBase) {
-        if (Math.hypot(rayEast - tree.east, rayNorth - tree.north) < tree.radius) return true
-      }
-    }
-    for (const fence of site.fences) {
-      if (rayHeight > 3.3) continue
-      for (let i = 0; i < fence.length - 1; i += 1) {
-        const [ax, ay] = fence[i]
-        const [bx, by] = fence[i + 1]
-        if (distToSegment(rayEast, rayNorth, ax, ay, bx, by) < 0.45) return true
+    const stamp = nextStamp(index)
+    const x0 = Math.floor(rayEast / SHADE_CELL)
+    const y0 = Math.floor(rayNorth / SHADE_CELL)
+    for (let dx = -1; dx <= 1; dx += 1) {
+      for (let dy = -1; dy <= 1; dy += 1) {
+        const key = (x0 + dx + 512) * 1024 + (y0 + dy + 512)
+        const buildingIds = index.buildingCells.get(key)
+        if (buildingIds) {
+          for (const id of buildingIds) {
+            if (index.buildingStamp[id] === stamp) continue
+            index.buildingStamp[id] = stamp
+            const building = index.buildings[id]
+            if (rayHeight >= building.height) continue
+            if (rayEast < building.minE || rayEast > building.maxE || rayNorth < building.minN || rayNorth > building.maxN) continue
+            if (pointInRing(rayEast, rayNorth, building.ring)) return true
+          }
+        }
+        const treeIds = index.treeCells.get(key)
+        if (treeIds) {
+          for (const id of treeIds) {
+            if (index.treeStamp[id] === stamp) continue
+            index.treeStamp[id] = stamp
+            const tree = index.trees[id]
+            const canopyBase = tree.height * 0.38
+            if (rayHeight < tree.height && rayHeight > canopyBase) {
+              if (Math.hypot(rayEast - tree.east, rayNorth - tree.north) < tree.radius) return true
+            }
+          }
+        }
+        if (rayHeight > 3.3) continue
+        const fenceIds = index.fenceCells.get(key)
+        if (!fenceIds) continue
+        for (const id of fenceIds) {
+          if (index.fenceStamp[id] === stamp) continue
+          index.fenceStamp[id] = stamp
+          const fence = index.fences[id]
+          if (distToSegment(rayEast, rayNorth, fence.ax, fence.ay, fence.bx, fence.by) < 0.45) return true
+        }
       }
     }
   }
@@ -46,18 +181,25 @@ export function isShaded(east: number, north: number, height: number, sun: SunSt
 }
 
 function baselineSamples(court: Court, end: 'A' | 'B') {
+  const cached = baselineCache.get(court)
+  if (cached) return cached[end]
   const along = bearingVector(court.lengthBearing)
   const across = bearingVector(court.lengthBearing + 90)
-  const sign = end === 'A' ? -1 : 1
-  const back = (COURT_LENGTH / 2 - 0.4) * sign
-  const samples: { east: number; north: number }[] = []
-  for (const side of [-3.2, 0, 3.2]) {
-    samples.push({
-      east: court.east + along.east * back + across.east * side,
-      north: court.north + along.north * back + across.north * side,
-    })
+  const make = (which: 'A' | 'B') => {
+    const sign = which === 'A' ? -1 : 1
+    const back = (COURT_LENGTH / 2 - 0.4) * sign
+    const samples: { east: number; north: number }[] = []
+    for (const side of [-3.2, 0, 3.2]) {
+      samples.push({
+        east: court.east + along.east * back + across.east * side,
+        north: court.north + along.north * back + across.north * side,
+      })
+    }
+    return samples
   }
-  return samples
+  const entry = { A: make('A'), B: make('B') }
+  baselineCache.set(court, entry)
+  return entry[end]
 }
 
 function glareBand(altitude: number, absRel: number): EndScore['glare'] {
@@ -157,6 +299,24 @@ export function scoreCourts(site: SiteModel, sun: SunState, handed: Handedness):
 }
 
 export function daylightSamples(
+  site: SiteModel,
+  handed: Handedness,
+  sunForMinute: (minute: number) => SunState,
+  cacheKey?: string,
+): DaySample[] {
+  if (cacheKey) {
+    const bySite = daySampleCache.get(site) ?? new Map<string, DaySample[]>()
+    const cached = bySite.get(`${cacheKey}|${handed}`)
+    if (cached) return cached
+    const samples = computeDaylightSamples(site, handed, sunForMinute)
+    bySite.set(`${cacheKey}|${handed}`, samples)
+    daySampleCache.set(site, bySite)
+    return samples
+  }
+  return computeDaylightSamples(site, handed, sunForMinute)
+}
+
+function computeDaylightSamples(
   site: SiteModel,
   handed: Handedness,
   sunForMinute: (minute: number) => SunState,
